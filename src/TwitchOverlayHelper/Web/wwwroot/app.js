@@ -106,11 +106,12 @@ function handle(frame) {
     // twice.
     el.chat.replaceChildren();
     clearPins();
-    // A pin belongs to the chat it was made in, so the claim is only recalled for the same channel.
+    // A pin belongs to the chat it was made in, so pins are only recalled for the same channel.
     state.channel = frame.channel || "";
     state.sharedPin = recallSharedPin(state.channel);
     // Before the history is replayed, because replaying it is what fills these back up.
     forgetChannel();
+    recallPins();
     state.queue.length = 0;
     state.missed = 0;
     updateJump();
@@ -139,9 +140,9 @@ function handle(frame) {
     drawHistory(frame.items);
     return;
   }
-  if (frame.type === "message") { state.queue.push(msg(frame.payload)); return; }
+  if (frame.type === "message") { enqueue(msg(frame.payload)); return; }
   // Dropped here rather than at render, so a hidden card never counts toward the jump button.
-  if (frame.type === "event") { if (showsEvent(frame.payload)) state.queue.push(evt(frame.payload)); return; }
+  if (frame.type === "event") { if (showsEvent(frame.payload)) enqueue(evt(frame.payload)); return; }
   if (frame.type === "messageUpdate") { applyMessageUpdate(frame.payload); return; }
   // No payload means there is no train. Kept apart from the clear frame, which also fires when the
   // first real line replaces the samples.
@@ -152,7 +153,9 @@ function handle(frame) {
   // every pin is a copy of a line that was in it.
   if (frame.type === "clear") {
     el.chat.replaceChildren();
+    state.channel = frame.payload;
     clearPins();
+    savePins();
     forgetSharedPin();
     forgetChannel();
     state.queue.length = 0;
@@ -182,14 +185,20 @@ function drawHistory(items) {
 
 /* Pacing and scrolling */
 
+/* During a raid the queue can outrun any readable pace. Capped as lines arrive rather than as they
+   are drawn, because nothing is drawn while the dock is hidden behind another one. */
+const QUEUE_LIMIT = 300;
+
+function enqueue(item) {
+  state.queue.push(item);
+  if (state.queue.length > QUEUE_LIMIT) state.queue.shift();
+}
+
 let lastRelease = 0;
 
 function pump(now) {
   requestAnimationFrame(pump);
   if (state.paused || !state.settings) return updateJump();
-
-  // Overflow protection: during a raid the queue can outrun any readable pace.
-  if (state.queue.length > 300) state.queue.splice(0, state.queue.length - 300);
 
   const perSecond = state.settings.messagesPerSecond;
   if (!perSecond) {
@@ -221,9 +230,16 @@ function scrollToEnd() {
 // Emote and badge images arrive late and grow the content under the reader.
 el.chat.addEventListener("load", () => { if (state.stick) scrollToEnd(); }, true);
 
+/* How many seconds behind the chat the pacer may be before the jump button shows. */
+const BEHIND_SECONDS = 10;
+
 function updateJump() {
   const waiting = state.queue.length + state.missed;
-  const show = waiting > 0 && (state.paused || !state.stick);
+  // A column that follows the newest line looks up to date even when the pacer holds back a minute
+  // of chat.
+  const pace = state.settings ? state.settings.messagesPerSecond : 0;
+  const behind = pace > 0 && state.queue.length > pace * BEHIND_SECONDS;
+  const show = waiting > 0 && (state.paused || !state.stick || behind);
   el.jump.hidden = !show;
   if (show) el.jumpCount.textContent = String(waiting);
 }
@@ -593,6 +609,7 @@ function pinMessage(message, kind) {
       existing.kind = "manual";
       existing.timer = 0;
       renderPins();
+      savePins();
     }
     return;
   }
@@ -603,6 +620,7 @@ function pinMessage(message, kind) {
   }
   state.pins.push(pin);
   renderPins();
+  savePins();
 }
 
 function unpinMessage(messageId) {
@@ -611,12 +629,35 @@ function unpinMessage(messageId) {
   clearTimeout(state.pins[index].timer);
   state.pins.splice(index, 1);
   renderPins();
+  savePins();
 }
 
 function clearPins() {
   for (const pin of state.pins) clearTimeout(pin.timer);
   state.pins.length = 0;
   renderPins();
+}
+
+/* Pins made by hand are saved, so they outlive a reload of the dock and a restart of OBS or the app. */
+const PINS_KEY = "toh.pins";
+
+function savePins() {
+  const messages = state.pins
+    // A line a moderator has removed must not come back unmarked.
+    .filter((pin) => pin.kind === "manual" && !state.removed.has(pin.message.id))
+    .map((pin) => pin.message);
+  try {
+    localStorage.setItem(PINS_KEY, JSON.stringify({ channel: state.channel, messages }));
+  } catch (error) { /* storage can be off; the pins then simply last as long as the page does */ }
+}
+
+function recallPins() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PINS_KEY) || "null");
+    if (!saved || saved.channel !== state.channel) return;
+    state.pins = saved.messages.map((message) => ({ message, kind: "manual", timer: 0 }));
+    renderPins();
+  } catch (error) { /* nothing worth keeping */ }
 }
 
 function renderPins() {
@@ -833,6 +874,7 @@ function applyModeration(payload) {
     rememberRemoved(node.dataset.id, note);
     markRemoved(node, note);
   }
+  savePins();
 }
 
 /* A re-render rebuilds every card from its message, and the strike-through is not part of the

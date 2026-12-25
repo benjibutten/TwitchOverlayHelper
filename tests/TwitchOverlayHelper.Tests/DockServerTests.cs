@@ -1026,6 +1026,22 @@ public sealed class DockServerTests
         client.Dispose();
     }
 
+    /// <summary>The dock saves its pins per channel, so it has to hear about a switch while it is open.</summary>
+    [Fact]
+    public async Task SetChannel_ShouldTellThePagesTheNewChannel_WhenItEmptiesThem()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            string[] frames = await FramesAfterHelloAsync(settings, 1, () => hub.SetChannel("annan"));
+
+            using JsonDocument frame = JsonDocument.Parse(frames[0]);
+            frame.RootElement.GetProperty("type").GetString().Should().Be("clear");
+            frame.RootElement.GetProperty("payload").GetString().Should().Be("annan");
+        }
+        client.Dispose();
+    }
+
     /// <summary>
     /// A page that has stopped reading is cut off, not left connected and silent: the closed socket is
     /// what makes it reconnect and get the chat as it stands.

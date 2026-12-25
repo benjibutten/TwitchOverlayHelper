@@ -16,9 +16,9 @@ Docken har inga egna inställningar. Utseendet styrs från appen under **Ändra 
 
 - Reglage för teckenstorlek, radavstånd, teckenmellanrum och ordmellanrum. De två sista hjälper mest vid dyslexi och saknas i Twitchs egen dock.
 - Fem teman med gräddvit grund i stället för hård svartvit kontrast.
-- Tempobroms som håller igen hur snabbt nya meddelanden dyker upp när chatten går fort.
+- Tempobroms som håller igen hur snabbt nya meddelanden dyker upp när chatten går fort. Hamnar docken mer än tio sekunder efter visas knappen `↓ nya`, som hämtar ikapp direkt.
 - Meddelanden som nämner dig läggs i en remsa överst, så frågor inte scrollar bort.
-- Klicka på ett namn för att nåla fast raden i remsan. Utan inloggning syns nålen bara för dig. Är du inloggad med modbehörighet kan samma rad nålas i chatten så tittarna ser den.
+- Klicka på ett namn för att nåla fast raden i remsan. Den ligger kvar tills du tar ner den, även när docken laddas om. Utan inloggning syns nålen bara för dig. Är du inloggad med modbehörighet kan samma rad nålas i chatten så tittarna ser den.
 - Länkar kortas till en `🔗 länk`-knapp, VERSALER dämpas och `!kommandon` tonas ner.
 - Paus, zebra-rader, namn på egen rad och val av typsnitt.
 - Moderering: klicka på ett namn för timeout, ban eller att ta bort meddelandet. Ban kräver bekräftelse, och åtgärder går att ångra i notisen.

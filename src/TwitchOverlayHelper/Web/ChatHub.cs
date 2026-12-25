@@ -170,9 +170,14 @@ public sealed class ChatHub(
             if (_showingSamples) return;
             _history.Clear();
             _historyVersion++;
-            Send(DockJson.Serialize(new DockEnvelope<object?>("clear", null)));
+            SendClear();
         }
     }
+
+    /// <summary>
+    /// Empties the column on every page. Names the channel, since the dock keeps its pins per channel.
+    /// </summary>
+    private void SendClear() => Send(DockJson.Serialize(new DockEnvelope<string>("clear", _channel)));
 
     /// <summary>Tells every page that no hype train is running.</summary>
     public void ClearHypeTrain()
@@ -274,7 +279,7 @@ public sealed class ChatHub(
         // No version bump: the samples are never saved.
         _showingSamples = false;
         _history.Clear();
-        Send(DockJson.Serialize(new DockEnvelope<object?>("clear", null)));
+        SendClear();
     }
 
     /// <summary>Adds one item to the timeline. Callers hold <see cref="_historyLock"/>.</summary>
