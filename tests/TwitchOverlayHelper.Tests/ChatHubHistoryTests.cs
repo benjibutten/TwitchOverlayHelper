@@ -1,4 +1,5 @@
 using System.Net.Http;
+using AwesomeAssertions;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Nicknames;
 using TwitchOverlayHelper.Pets;
@@ -33,6 +34,48 @@ public sealed class ChatHubHistoryTests
 
     private static ChatMessage MessageAt(string id, DateTimeOffset at) =>
         new(id, "Kajsa", "hej", "#A970FF", [], false, false, at) { UserId = "7", UserLogin = "kajsa" };
+
+    private static ChatMessage ReplyTo(ChatMessage parent) =>
+        new("svar", "Ove", "va?", "#1F9D55", [], false, false, Now)
+        {
+            UserId = "9",
+            UserLogin = "ove",
+            Reply = new ChatReply(parent.Id, parent.UserId, parent.UserLogin, parent.DisplayName, parent.Text)
+        };
+
+    public static TheoryData<ChatModerationEvent> ActionsAgainstTheParent =>
+    [
+        new ChatModerationEvent(ChatEventKind.MessageDeleted, "a", null, "kajsa", null, Now),
+        new ChatModerationEvent(ChatEventKind.UserPurged, null, "7", null, 600, Now),
+        new ChatModerationEvent(ChatEventKind.UserPurged, null, null, "kajsa", 600, Now)
+    ];
+
+    [Theory]
+    [MemberData(nameof(ActionsAgainstTheParent))]
+    public void PublishModeration_ShouldTakeTheQuoteOutOfTheReply_WhenTheAnsweredLineIsRemoved(ChatModerationEvent moderation)
+    {
+        ChatHub hub = Hub("kanalen");
+        ChatMessage parent = Message("a", "något fult");
+        hub.PublishMessage(parent);
+        hub.PublishMessage(ReplyTo(parent));
+
+        hub.PublishModeration(moderation);
+
+        ChatMessage reply = hub.SnapshotHistory().Should().ContainSingle().Which.Message!;
+        reply.Text.Should().Be("va?");
+        reply.Reply.Should().BeNull();
+    }
+
+    [Fact]
+    public void PublishModeration_ShouldLeaveTheQuote_WhenSomeoneElsesLineIsRemoved()
+    {
+        ChatHub hub = Hub("kanalen");
+        hub.PublishMessage(ReplyTo(Message("a", "hej")));
+
+        hub.PublishModeration(new ChatModerationEvent(ChatEventKind.MessageDeleted, "b", null, "lisa", null, Now));
+
+        hub.SnapshotHistory().Should().ContainSingle().Which.Message!.Reply.Should().NotBeNull();
+    }
 
     [Fact]
     public void ConnectingToTheChannelTheHistoryCameFromKeepsIt()

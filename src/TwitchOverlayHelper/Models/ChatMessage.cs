@@ -170,12 +170,17 @@ public sealed record ChatModerationEvent(
     /// <para>Messages only. A sub or a raid is not something a timeout takes back, so a cleared room
     /// leaves the event cards standing.</para>
     /// </summary>
-    public bool Affects(ChatMessage message) => Kind switch
+    public bool Affects(ChatMessage message) => Affects(message.Id, message.UserId, message.UserLogin);
+
+    /// <summary>Whether this action reaches the message a reply quotes.</summary>
+    public bool Affects(ChatReply reply) => Affects(reply.ParentMessageId, reply.ParentUserId, reply.ParentLogin);
+
+    private bool Affects(string messageId, string userId, string userLogin) => Kind switch
     {
         ChatEventKind.ChatCleared => true,
-        ChatEventKind.MessageDeleted => string.Equals(message.Id, TargetMessageId, StringComparison.Ordinal),
-        _ => (TargetUserId is { Length: > 0 } id && string.Equals(message.UserId, id, StringComparison.Ordinal))
-             || (TargetLogin is { Length: > 0 } login && string.Equals(message.UserLogin, login, StringComparison.OrdinalIgnoreCase))
+        ChatEventKind.MessageDeleted => string.Equals(messageId, TargetMessageId, StringComparison.Ordinal),
+        _ => (TargetUserId is { Length: > 0 } id && string.Equals(userId, id, StringComparison.Ordinal))
+             || (TargetLogin is { Length: > 0 } login && string.Equals(userLogin, login, StringComparison.OrdinalIgnoreCase))
     };
 }
 

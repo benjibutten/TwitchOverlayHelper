@@ -368,7 +368,10 @@ public sealed class ChatHub(
         lock (_historyLock)
         {
             // Drop the affected messages from history so a reconnecting dock never resurrects them.
-            ChatTimelineItem[] kept = _history.Where(item => !IsAffected(item, moderation)).ToArray();
+            ChatTimelineItem[] kept = _history
+                .Where(item => !IsAffected(item, moderation))
+                .Select(item => WithoutRemovedQuote(item, moderation))
+                .ToArray();
             _history.Clear();
             foreach (ChatTimelineItem item in kept) _history.Enqueue(item);
             // Bumped so a deleted line stays deleted across a restart.
@@ -383,6 +386,12 @@ public sealed class ChatHub(
     /// </summary>
     private static bool IsAffected(ChatTimelineItem item, ChatModerationEvent moderation) =>
         item.Message is { } message && moderation.Affects(message);
+
+    /// <summary>A reply repeats the line it answers, so a removed line has to go from there as well.</summary>
+    private static ChatTimelineItem WithoutRemovedQuote(ChatTimelineItem item, ChatModerationEvent moderation) =>
+        item.Message is { Reply: { } quoted } message && moderation.Affects(quoted)
+            ? ChatTimelineItem.Of(message with { Reply = null })
+            : item;
 
     /// <summary>
     /// Publishes whether we are connected, and what went wrong if not. Sent to docks only: the

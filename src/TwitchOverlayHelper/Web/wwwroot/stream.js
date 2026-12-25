@@ -336,9 +336,25 @@ function applyMessageUpdate(message) {
 
 function applyModeration(payload) {
   const hit = (item) => item.kind === "message" && affected(item.data, payload);
-  for (const node of [...chat.children]) if (node.item && hit(node.item)) node.remove();
+  for (const node of [...chat.children]) {
+    if (!node.item) continue;
+    if (hit(node.item)) node.remove();
+    else if (dropQuote(node.item, payload)) node.querySelector(".msg-reply")?.remove();
+  }
   // What has not been drawn yet must go too, or a deleted line would appear a frame after it died.
-  for (let i = pending.length - 1; i >= 0; i--) if (hit(pending[i])) pending.splice(i, 1);
+  for (let i = pending.length - 1; i >= 0; i--) {
+    if (hit(pending[i])) pending.splice(i, 1);
+    else dropQuote(pending[i], payload);
+  }
+}
+
+/* A reply repeats the line it answers, so a removed line has to go from there as well. Returns
+   whether there was a quote to take out. */
+function dropQuote(item, payload) {
+  const reply = item.kind === "message" && item.data.reply;
+  if (!reply || !affected({ id: reply.messageId, login: reply.login }, payload)) return false;
+  delete item.data.reply;
+  return true;
 }
 
 /* Moderation reaches messages only. A sub or a raid is not something a timeout takes back. */

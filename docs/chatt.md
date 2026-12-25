@@ -33,7 +33,7 @@ En genomskinlig sida som läggs in som **Browser Source** i OBS. Utseendet stäl
 Sidan är inte docken med bakgrunden borttagen. Tittarna får inte samma sak som du:
 
 - Smeknamn, moderering, inloggning, fastnålade meddelanden, uppläsningsknappen och anslutningsstatusen skickas aldrig till sidan.
-- Ett raderat meddelande försvinner direkt, tillsammans med allt som ännu inte ritats ut. I docken stryks det över i stället.
+- Ett raderat meddelande försvinner direkt, tillsammans med allt som ännu inte ritats ut och med citatet i svar på det. I docken stryks det över i stället.
 - `!kommandon` döljs helt, och du kan lista konton som aldrig ska synas. Chattbottarna är ifyllda från början.
 - Egna val för vilka händelsekort tittarna ser.
 

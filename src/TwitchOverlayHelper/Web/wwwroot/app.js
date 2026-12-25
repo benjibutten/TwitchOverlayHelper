@@ -811,13 +811,19 @@ function applyMessageUpdate(payload) {
   if (pinned) { pinned.message = payload; renderPins(); }
 }
 
+/* Whether a moderation frame reaches a line. Takes a message, or the dataset of a drawn one: both
+   carry the same three fields. */
+function isRemovedBy(payload, line) {
+  if (payload.kind === "chatCleared") return true;
+  if (payload.kind === "messageDeleted") return line.id === payload.messageId;
+  return (payload.userId && line.userId === payload.userId)
+    || (payload.login && line.login === payload.login);
+}
+
 function applyModeration(payload) {
-  const nodes = [...document.querySelectorAll(".msg")].filter((node) => {
-    if (payload.kind === "chatCleared") return true;
-    if (payload.kind === "messageDeleted") return node.dataset.id === payload.messageId;
-    return (payload.userId && node.dataset.userId === payload.userId)
-      || (payload.login && node.dataset.login === payload.login);
-  });
+  // A line still waiting in the pacer has not been read by anyone, so it is never drawn at all.
+  state.queue = state.queue.filter((item) => item.kind !== "message" || !isRemovedBy(payload, item.data));
+  const nodes = [...document.querySelectorAll(".msg")].filter((node) => isRemovedBy(payload, node.dataset));
 
   const note = payload.kind === "userPurged" && payload.durationSeconds
     ? `Timeout ${formatDuration(payload.durationSeconds)}`
