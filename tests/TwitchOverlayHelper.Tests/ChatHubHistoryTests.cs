@@ -78,6 +78,28 @@ public sealed class ChatHubHistoryTests
     }
 
     [Fact]
+    public async Task MergeHistory_ShouldKeepEveryLiveLine_WhenChatArrivesDuringTheMerge()
+    {
+        ChatHub hub = Hub("kanalen");
+        DateTimeOffset now = DateTimeOffset.Now;
+        ChatTimelineItem[] fetched = [ChatTimelineItem.Of(MessageAt("tidigare", now.AddMinutes(-5)))];
+        string[] live = Enumerable.Range(0, 150).Select(i => $"live-{i}").ToArray();
+
+        Task chat = Task.Run(() =>
+        {
+            foreach (string id in live)
+            {
+                hub.PublishMessage(MessageAt(id, now));
+                Thread.SpinWait(2000);
+            }
+        });
+        while (!chat.IsCompleted) hub.MergeHistory(fetched);
+        await chat;
+
+        hub.SnapshotHistory().Select(item => item.Message!.Id).Should().Contain(live).And.Contain("tidigare");
+    }
+
+    [Fact]
     public void ConnectingToTheChannelTheHistoryCameFromKeepsIt()
     {
         ChatHub hub = Hub("kanalen");

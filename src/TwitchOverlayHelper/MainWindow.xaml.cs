@@ -448,13 +448,11 @@ public partial class MainWindow : Window
         }
         if (fetched.Count == 0) return;
 
-        IReadOnlyList<ChatTimelineItem> merged = ChatHistoryMerge.Combine(
-            _hub.SnapshotHistory(), fetched, ChatHistoryStore.MaxItems, ChatHistoryStore.MaxAge, DateTimeOffset.Now);
+        IReadOnlyList<ChatTimelineItem> merged = _hub.MergeHistory(fetched);
         // The fetch took long enough for live lines to have arrived, and some of them are still
         // waiting to be drawn on the overlay while already being part of what is drawn here.
         DropPendingAlreadyDrawn(merged);
         _overlay.ReplaceItems(merged);
-        _hub.ReplaceHistory(merged);
         AppLog.Info($"Hämtade {fetched.Count} tidigare rader för #{channel}; chatten visar nu {merged.Count}.");
     }
 

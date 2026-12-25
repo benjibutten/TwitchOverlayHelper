@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using TwitchOverlayHelper.Fight;
+using TwitchOverlayHelper.History;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Nicknames;
 using TwitchOverlayHelper.Pets;
@@ -303,9 +304,25 @@ public sealed class ChatHub(
     }
 
     /// <summary>
-    /// Replaces the whole timeline – a saved history at startup, or that history merged with the
-    /// lines fetched from before we connected – and redraws every open dock. Does nothing for an
-    /// empty list.
+    /// Weaves lines fetched from before we connected into the timeline, redraws every open dock and
+    /// returns the timeline as it then stands.
+    /// </summary>
+    public IReadOnlyList<ChatTimelineItem> MergeHistory(IReadOnlyList<ChatTimelineItem> fetched)
+    {
+        // Read, merged and replaced in one step: a line that arrived in between would be lost, and
+        // one a moderator removed would come back.
+        lock (_historyLock)
+        {
+            IReadOnlyList<ChatTimelineItem> merged = ChatHistoryMerge.Combine(
+                SnapshotHistory(), fetched, HistoryLimit, ChatHistoryStore.MaxAge, DateTimeOffset.Now);
+            ReplaceHistory(merged);
+            return merged;
+        }
+    }
+
+    /// <summary>
+    /// Replaces the whole timeline with a saved history and redraws every open dock. Does nothing
+    /// for an empty list.
     /// </summary>
     public void ReplaceHistory(IReadOnlyList<ChatTimelineItem> items)
     {
