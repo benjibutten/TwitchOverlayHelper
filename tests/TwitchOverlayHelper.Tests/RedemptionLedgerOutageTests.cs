@@ -1,3 +1,4 @@
+using System.Net;
 using AwesomeAssertions;
 using TwitchOverlayHelper.Pets;
 using TwitchOverlayHelper.Twitch;
@@ -26,12 +27,14 @@ public sealed class RedemptionLedgerOutageTests : IDisposable
     private readonly FakeRedemptionGateway _gateway = new();
     private readonly PetRegistry _registry = new();
     private readonly List<RedemptionNotice> _notices = [];
+    private readonly List<string> _settled = [];
     private readonly RedemptionLedger _sut;
 
     public RedemptionLedgerOutageTests()
     {
         _sut = new RedemptionLedger(_gateway, _registry, _ => { }, Timings);
         _sut.Answered += _notices.Add;
+        _sut.Settled += _settled.Add;
     }
 
     public void Dispose() => _sut.Dispose();
@@ -134,6 +137,79 @@ public sealed class RedemptionLedgerOutageTests : IDisposable
 
         complete.Should().BeFalse();
         _gateway.Refunded.Should().Equal("r1");
+    }
+
+    [Theory]
+    [InlineData(RedemptionStatus.Canceled)]
+    [InlineData(RedemptionStatus.Fulfilled)]
+    public async Task TickAsync_ShouldStopAskingWithoutAnnouncingAnything_WhenTwitchHasAlreadySettledIt(RedemptionStatus verdict)
+    {
+        TwitchIsDown();
+        await _sut.AnswerNow("r1", "reward-1", "Kajsa", 500, verdict, "det var fullt på gräsmattan");
+        TwitchAnswers(HttpStatusCode.NotFound);
+        await RunRounds(5);
+
+        Calls.Should().Be(1);
+        _sut.PendingCount.Should().Be(0);
+        _settled.Should().Equal("r1");
+        _notices.Should().BeEmpty("nobody knows which way it was settled");
+    }
+
+    [Fact]
+    public async Task SweepAsync_ShouldNotRefundADeliveredPet_WhenTwitchHadAlreadySettledIt()
+    {
+        TwitchAnswers(HttpStatusCode.NotFound);
+        TrackDeliveredPet("r1");
+        await RunRounds(1);
+
+        TwitchIsBack();
+        Queue("r1");
+        await _sut.SweepAsync(["reward-1"], DateTimeOffset.UtcNow);
+
+        _gateway.Answers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SweepAsync_ShouldRefundOnce_WhenTwitchDidNotFindItButStillListsIt()
+    {
+        TwitchAnswers(HttpStatusCode.NotFound);
+        await _sut.RefundNow("r1", "reward-1", "Kajsa", 500, "det var fullt på gräsmattan");
+
+        TwitchIsBack();
+        Queue("r1");
+        await _sut.SweepAsync(["reward-1"], DateTimeOffset.UtcNow);
+        await RunRounds(2);
+
+        _gateway.Refunded.Should().Equal("r1");
+    }
+
+    [Fact]
+    public async Task TickAsync_ShouldStopAskingAndLeaveItUnsettled_WhenTwitchCannotReadTheRequest()
+    {
+        TwitchAnswers(HttpStatusCode.BadRequest);
+        await _sut.RefundNow("r1", "reward-1", "Kajsa", 500, "det var fullt på gräsmattan");
+        await RunRounds(5);
+
+        Calls.Should().Be(1);
+        _sut.PendingCount.Should().Be(0);
+        _settled.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    public async Task TickAsync_ShouldKeepAsking_WhenTwitchIsBusy(HttpStatusCode status)
+    {
+        TwitchAnswers(status);
+        await _sut.RefundNow("r1", "reward-1", "Kajsa", 500, "det var fullt på gräsmattan");
+        await RunRounds(8);
+
+        TwitchIsBack();
+        await RunRounds(1);
+
+        _gateway.Refunded.Should().Equal("r1");
+        _settled.Should().Equal("r1");
     }
 
     [Fact]
@@ -258,6 +334,15 @@ public sealed class RedemptionLedgerOutageTests : IDisposable
         _gateway.Fulfilled.Should().Equal("slow");
         _gateway.Refunded.Should().Equal("undrawn");
     }
+
+    /// <summary>How many answers have been sent since <see cref="TwitchAnswers"/>.</summary>
+    private int Calls { get; set; }
+
+    private void TwitchAnswers(HttpStatusCode status) => _gateway.FailNext = () =>
+    {
+        Calls++;
+        return new TwitchApiException("Twitch svarade med ett fel.", status);
+    };
 
     private void TwitchIsDown() => _gateway.FailNext = () => new HttpRequestException("Twitch svarar inte.");
 

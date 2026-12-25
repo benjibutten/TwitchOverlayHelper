@@ -1,3 +1,4 @@
+using System.Net;
 using TwitchOverlayHelper.Diagnostics;
 using TwitchOverlayHelper.Twitch;
 
@@ -19,11 +20,8 @@ public interface IRedemptionGateway
 /// <summary>
 /// A verdict Twitch has taken, worded for the streamer.
 /// <paramref name="Subject"/> is what the redemption bought: "pet", "tts" or "spin".
-/// <paramref name="RedemptionId"/> lets a feature that keeps its own books clear them; the spin
-/// settles its owed fulfilments on it.
 /// </summary>
-public sealed record RedemptionNotice(
-    bool Refunded, string ViewerName, int Cost, string Reason, string Subject = "pet", string RedemptionId = "");
+public sealed record RedemptionNotice(bool Refunded, string ViewerName, int Cost, string Reason, string Subject = "pet");
 
 /// <summary>
 /// How long the ledger waits before it calls something undelivered.
@@ -62,9 +60,9 @@ public sealed record RedemptionLedgerTimings(TimeSpan AckGrace, TimeSpan Overlay
 /// until the pet has lived out its time, and every way it can fail to be seen before then is a
 /// refund.</para>
 ///
-/// <para>A verdict is decided once and stays pending until Twitch has taken it, however long that
-/// is: dropping one would leave a viewer without points, or let the next sweep pay back a pet that
-/// was delivered.</para>
+/// <para>A verdict is decided once and stays pending until Twitch has taken it or says it never
+/// will, however long that is: dropping one would leave a viewer without points, or let the next
+/// sweep pay back a pet that was delivered.</para>
 ///
 /// <para>Only rewards this app created ever get here: Twitch answers 403 for a reward made in the
 /// dashboard, whatever the token carries.</para>
@@ -135,6 +133,12 @@ public sealed class RedemptionLedger : IDisposable
         _timings = timings ?? RedemptionLedgerTimings.Default;
         _timer = new Timer(_ => _ = TickAsync(), null, _timings.Interval, _timings.Interval);
     }
+
+    /// <summary>
+    /// Raised with the id of a redemption Twitch has nothing left to be told about, whoever settled
+    /// it and which way. Comes before <see cref="Answered"/>.
+    /// </summary>
+    public event Action<string>? Settled;
 
     /// <summary>Raised after Twitch has taken a verdict.</summary>
     public event Action<RedemptionNotice>? Answered;
@@ -308,7 +312,7 @@ public sealed class RedemptionLedger : IDisposable
         // bought a new one since.
         if (entry.Verdict is null) SendHome(entry);
         AppLog.Info($"Pets: {entry.ViewerName} fick tillbaka {entry.Cost} poäng via Twitchs egen kö.");
-        Answered?.Invoke(new RedemptionNotice(true, entry.ViewerName, entry.Cost, "återbetalad i Twitch", entry.Subject, entry.RedemptionId));
+        Answered?.Invoke(new RedemptionNotice(true, entry.ViewerName, entry.Cost, "återbetalad i Twitch", entry.Subject));
     }
 
     /// <summary>
@@ -438,8 +442,8 @@ public sealed class RedemptionLedger : IDisposable
     }
 
     /// <summary>
-    /// Tells Twitch the verdict on an entry. Returns whether Twitch took it; when it did not, the
-    /// entry stays pending and the timer sends it again.
+    /// Tells Twitch the verdict on an entry. Returns whether the redemption is settled; when Twitch
+    /// could not answer, the entry stays pending and the timer sends it again.
     /// </summary>
     private async Task<bool> AnswerAsync(Entry entry)
     {
@@ -453,17 +457,22 @@ public sealed class RedemptionLedger : IDisposable
         {
             await _gateway.AnswerAsync(entry.RewardId, entry.RedemptionId, entry.Verdict!.Value, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (TwitchNotPermittedException ex)
+        catch (TwitchApiException ex) when (ex.Status == HttpStatusCode.NotFound)
         {
-            // Not ours to answer: the reward was made in the dashboard, the client id has changed,
-            // or the reward is gone. Retrying cannot fix any of those.
-            lock (_gate)
-            {
-                _pending.Remove(entry.RedemptionId);
-                // The next sweep may try a refund again, but must not reach what was delivered.
-                if (entry.Verdict == RedemptionStatus.Fulfilled) _settled.Add(entry.RedemptionId);
-            }
-            AppLog.Warn($"Pets: Twitch nekade svaret på inlösen {entry.RedemptionId} – belöningen är inte skapad av appen längre. {ex.Message}");
+            // Twitch finds only unfulfilled redemptions, so this one is settled: by a call of ours
+            // whose reply was lost, or by somebody working Twitch's own queue. Nothing is announced,
+            // because the answer does not say which way it went.
+            LetGo(entry);
+            AppLog.Info($"Inlösen: {entry.ViewerName}s inlösen {entry.RedemptionId} var redan avgjord i Twitch.");
+            Settled?.Invoke(entry.RedemptionId);
+            return true;
+        }
+        catch (TwitchApiException ex) when (ex is TwitchNotPermittedException || ex.Status == HttpStatusCode.BadRequest)
+        {
+            // Not ours to answer – the reward was made in the dashboard, the client id has changed –
+            // or a request Twitch cannot read. The same call would get the same reply every time.
+            LetGo(entry);
+            AppLog.Warn($"Pets: Twitch nekade svaret på inlösen {entry.RedemptionId}: {ex.Message}");
             return false;
         }
         catch (Exception ex)
@@ -497,7 +506,20 @@ public sealed class RedemptionLedger : IDisposable
             entry.Closed = true;
             _pending.Remove(entry.RedemptionId);
             _settled.Add(entry.RedemptionId);
-            return true;
+        }
+        Settled?.Invoke(entry.RedemptionId);
+        return true;
+    }
+
+    /// <summary>Takes an entry off the books without Twitch having taken its verdict.</summary>
+    private void LetGo(Entry entry)
+    {
+        lock (_gate)
+        {
+            _pending.Remove(entry.RedemptionId);
+            // What was delivered is kept out of the sweep's reach. A refund is not: if Twitch's queue
+            // still lists it, the viewer has not got the points, and the sweep is what pays them.
+            if (entry.Verdict == RedemptionStatus.Fulfilled) _settled.Add(entry.RedemptionId);
         }
     }
 
@@ -507,7 +529,7 @@ public sealed class RedemptionLedger : IDisposable
         AppLog.Info(refund
             ? $"Inlösen: {entry.ViewerName} fick tillbaka {entry.Cost} poäng – {entry.Reason}."
             : $"Inlösen: {entry.ViewerName}s köp markerat som klart – {entry.Reason}.");
-        Answered?.Invoke(new RedemptionNotice(refund, entry.ViewerName, entry.Cost, entry.Reason, entry.Subject, entry.RedemptionId));
+        Answered?.Invoke(new RedemptionNotice(refund, entry.ViewerName, entry.Cost, entry.Reason, entry.Subject));
     }
 
     /// <summary>

@@ -308,12 +308,12 @@ public partial class MainWindow : Window
         // paid for. The chat route and the test button both do it; a refundable reward refuses
         // instead, so it is only ever on the receiving end.
         _petService.PetEvicted += _ledger.PetEvicted;
+        // Twitch having settled the redemption is the only moment the spin can strike a booked win off
+        // its list of debts: earlier the redemption is still open, and skipping it would carry the
+        // debt for ever.
+        _ledger.Settled += _spins.Settled;
         _ledger.Answered += notice =>
         {
-            // Twitch having taken the verdict is the only moment the spin can strike a booked win
-            // off its list of debts: earlier the redemption is still open, and skipping it would
-            // carry the debt for ever.
-            if (notice.RedemptionId.Length > 0) _spins.Settled(notice.RedemptionId);
             RunOnUi(() => ShowRedemptionNotice(notice));
             // The same sentence, said in chat to the viewer it is about.
             _bot.OnRedemptionAnswered(notice);

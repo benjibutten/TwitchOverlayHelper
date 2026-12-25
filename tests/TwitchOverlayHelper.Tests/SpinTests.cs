@@ -1388,6 +1388,28 @@ public sealed class SpinServiceTests : IDisposable
     }
 
     [Fact]
+    public void ResumeOwed_ShouldRaiseNothing_WhenTwitchHadAlreadySettledTheRedemption()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build();
+        var twitch = new FakeRedemptionGateway
+        {
+            FailNext = () => new TwitchApiException("Twitch hittade inte inlösen.", System.Net.HttpStatusCode.NotFound)
+        };
+        using var ledger = new RedemptionLedger(twitch, harness.Registry, _ => { });
+        ledger.Settled += harness.Spins.Settled;
+        harness.Spins.Verdict += debt =>
+            _ = ledger.AnswerNow(debt.RedemptionId, debt.RewardId, debt.ViewerName, debt.Cost, RedemptionStatus.Fulfilled, debt.Reason, "spin");
+
+        harness.Spins.HandleRedemption(Redemption());
+
+        Harness restarted = Build();
+        restarted.Spins.ResumeOwed();
+        restarted.Verdicts.Should().BeEmpty();
+        restarted.Store.Owns("7", "drake").Should().BeTrue();
+    }
+
+    [Fact]
     public void OnSpinShown_ShouldNotPromptForAGift_WhenANewerDuplicateHasPushedItOut()
     {
         WriteWinnablePet("drake", "Gyllene Draken");

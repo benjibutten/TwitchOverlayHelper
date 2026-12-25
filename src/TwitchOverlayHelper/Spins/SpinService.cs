@@ -73,7 +73,7 @@ public sealed class SpinService(
 {
     /// <summary>
     /// How many startups may try to deliver the same owed fulfilment before it is written off. A
-    /// reward deleted in the dashboard can never be answered.
+    /// reward this app did not create can never be answered.
     /// </summary>
     private const int MaxFulfilmentAttempts = 5;
 

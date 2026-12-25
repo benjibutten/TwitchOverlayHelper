@@ -69,8 +69,8 @@ public sealed record SpinPendingGift(
 /// the debt is only replayed there. Empty matches any channel.
 /// </param>
 /// <param name="Attempts">
-/// How many times it has been replayed across sessions; the cap stops a reward deleted in the
-/// dashboard from being retried at every startup.
+/// How many times it has been replayed across sessions; the cap stops a reward this app may not
+/// answer from being retried at every startup.
 /// </param>
 public sealed record SpinOwedFulfilment(
     string RedemptionId,
