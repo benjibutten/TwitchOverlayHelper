@@ -34,6 +34,8 @@ Inställningsfilen har ett `SchemaVersion`-fält, så en senare version kan läs
 
 Appen frågar GitHub efter ett nyare släpp åtta sekunder efter start, och sedan som mest var tolfte timme. Finns ett nyare visas en fråga. Finns inget säger den ingenting. Startar appen minimerad i meddelandefältet väntar kontrollen tills fönstret öppnas.
 
-Säger du ja hämtas zip-filen och kontrolleras mot släppets SHA-256-summa. En kopia av appen som kör från `%TEMP%` väntar tills appen stängts, byter filerna och startar den nya versionen. Varje fil som skrivs över säkerhetskopieras först, så ett avbrott lämnar den gamla versionen hel. Ligger appen i en mapp som kräver administratör frågar Windows om godkännande.
+Säger du ja hämtas zip-filen och kontrolleras mot släppets SHA-256-summa. En kopia av appen som kör från `%TEMP%` väntar tills appen stängts, byter filerna och startar den nya versionen. Varje fil som skrivs över säkerhetskopieras först, så ett avbrott lämnar den gamla versionen hel. Går installationen inte igenom, eller vägrar Windows starta den nya versionen, läggs den gamla tillbaka och startas igen. En hämtning som inte får någon data på 30 sekunder avbryts. Ligger appen i en mapp som kräver administratör frågar Windows om godkännande.
+
+Den gamla versionens filer ligger kvar i `%TEMP%\TwitchOverlayHelper-update-…\backup` tills den nya har varit igång i 30 sekunder. Startar den nya versionen inte går exe-filen att hämta därifrån.
 
 **Sök efter uppdateringar** finns längst ned i inställningsfönstret och i meddelandefältets meny. En lokal `dotnet run`-byggnad uppdaterar sig aldrig.

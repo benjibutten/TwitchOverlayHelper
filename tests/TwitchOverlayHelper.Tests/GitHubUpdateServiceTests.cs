@@ -1,4 +1,5 @@
 using System.Net;
+using AwesomeAssertions;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -162,6 +163,105 @@ public sealed class GitHubUpdateServiceTests
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task DownloadFileAsync_ShouldGiveUp_WhenTheDownloadStalls()
+    {
+        using var download = new TemporaryDirectory();
+        GitHubUpdateService sut = DownloadingFrom(new PacedStream(TimeSpan.Zero, Timeout.InfiniteTimeSpan));
+
+        Func<Task> act = () => sut.DownloadFileAsync(
+            new Uri("https://example.invalid/update.zip"), download.File("update.zip"), progress: null, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(20));
+
+        (await act.Should().ThrowAsync<IOException>()).WithMessage("Hämtningen stannade av*");
+    }
+
+    [Fact]
+    public async Task DownloadFileAsync_ShouldFinish_WhenASlowDownloadOutlastsTheStallLimit()
+    {
+        using var download = new TemporaryDirectory();
+        TimeSpan pause = StallLimit / 4;
+        GitHubUpdateService sut = DownloadingFrom(new PacedStream(pause, pause, pause, pause, pause, pause, pause, pause));
+
+        await sut.DownloadFileAsync(
+            new Uri("https://example.invalid/update.zip"), download.File("update.zip"), progress: null, CancellationToken.None);
+
+        new FileInfo(download.File("update.zip")).Length.Should().Be(8);
+    }
+
+    [Fact]
+    public void InstallAndStart_ShouldPutThePreviousVersionBack_WhenTheNewOneCannotBeStarted()
+    {
+        using var root = new TemporaryDirectory();
+        string installed = root.File("install/TwitchOverlayHelper.exe");
+        File.WriteAllText(root.File("staging/TwitchOverlayHelper.exe"), "new version");
+        File.WriteAllText(installed, "old version");
+        string? whenStarted = null;
+
+        Action act = () => UpdateInstaller.InstallAndStart(root.File("staging"), root.File("install"), root.File("backup"), () =>
+        {
+            whenStarted = File.ReadAllText(installed);
+            throw new InvalidOperationException("blocked by Windows");
+        });
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("blocked by Windows");
+        whenStarted.Should().Be("new version");
+        File.ReadAllText(installed).Should().Be("old version");
+    }
+
+    [Fact]
+    public async Task ScheduleCleanup_ShouldKeepThePreviousVersion_WhenTheNewOneHasJustStarted()
+    {
+        // Has to sit directly under %TEMP%: the installer accepts no other place.
+        string workDirectory = Path.Combine(Path.GetTempPath(), $"TwitchOverlayHelper-update-{Guid.NewGuid():N}");
+        string previous = Path.Combine(workDirectory, "backup", "TwitchOverlayHelper.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(previous)!);
+        File.WriteAllText(previous, "old version");
+        try
+        {
+            UpdateInstaller.ScheduleCleanup(["--update-cleanup", workDirectory]);
+            await Task.Delay(TimeSpan.FromSeconds(2.5));
+
+            File.Exists(previous).Should().BeTrue();
+        }
+        finally { Directory.Delete(workDirectory, recursive: true); }
+    }
+
+    private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(1);
+
+    private static GitHubUpdateService DownloadingFrom(Stream body) => new(
+        new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) })),
+        stallLimit: StallLimit);
+
+    /// <summary>Gives out one byte per pause, after waiting that long.</summary>
+    private sealed class PacedStream(params TimeSpan[] pauses) : MemoryStream
+    {
+        private int _next;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_next == pauses.Length) return 0;
+            await Task.Delay(pauses[_next++], cancellationToken);
+            buffer.Span[0] = 1;
+            return 1;
+        }
+    }
+
+    private sealed class TemporaryDirectory : IDisposable
+    {
+        private readonly string _path = Directory.CreateTempSubdirectory("TwitchOverlayHelper-update-test-").FullName;
+
+        /// <summary>A path in here, with the folders leading to it created.</summary>
+        public string File(string relative)
+        {
+            string path = Path.Combine(_path, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            return path;
+        }
+
+        public void Dispose() => Directory.Delete(_path, recursive: true);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

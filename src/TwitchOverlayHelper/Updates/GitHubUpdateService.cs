@@ -28,13 +28,19 @@ internal sealed class GitHubUpdateService
 
     private readonly HttpClient _httpClient;
     private readonly string _statePath;
+    private readonly TimeSpan _stallLimit;
 
-    public GitHubUpdateService(HttpClient? httpClient = null, string? statePath = null)
+    /// <param name="stallLimit">
+    /// How long a download may go without receiving anything before it is given up. Thirty seconds
+    /// by default.
+    /// </param>
+    public GitHubUpdateService(HttpClient? httpClient = null, string? statePath = null, TimeSpan? stallLimit = null)
     {
         _httpClient = httpClient ?? new HttpClient();
         _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TwitchOverlayHelper-Updater/1.0");
         _httpClient.Timeout = TimeSpan.FromSeconds(30);
         _statePath = statePath ?? ProfilePaths.File("update-check.txt");
+        _stallLimit = stallLimit ?? TimeSpan.FromSeconds(30);
     }
 
     public async Task<UpdateInfo?> CheckAsync(Version currentVersion, bool force, CancellationToken cancellationToken = default)
@@ -174,7 +180,11 @@ internal sealed class GitHubUpdateService
             throw new InvalidDataException("Den hämtade uppdateringen klarade inte SHA-256-kontrollen.");
     }
 
-    private async Task DownloadFileAsync(
+    /// <summary>
+    /// Downloads a file, however long that takes, as long as data keeps arriving. Throws
+    /// <see cref="IOException"/> when it stalls.
+    /// </summary>
+    internal async Task DownloadFileAsync(
         Uri uri,
         string path,
         IProgress<UpdateProgress>? progress,
@@ -188,9 +198,22 @@ internal sealed class GitHubUpdateService
         var buffer = new byte[81920];
         long downloadedBytes = 0;
         int lastReportedPercentage = -1;
-        int bytesRead;
-        while ((bytesRead = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
+        // HttpClient's own timeout ends with the headers when the body is read as a stream.
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        while (true)
         {
+            stall.CancelAfter(_stallLimit);
+            int bytesRead;
+            try
+            {
+                bytesRead = await source.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException("Hämtningen stannade av. Kontrollera uppkopplingen och försök igen.");
+            }
+            if (bytesRead == 0) break;
+
             await destination.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
             downloadedBytes += bytesRead;
             if (totalBytes > 0)

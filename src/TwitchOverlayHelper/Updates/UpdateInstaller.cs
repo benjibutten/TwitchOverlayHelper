@@ -15,6 +15,9 @@ namespace TwitchOverlayHelper.Updates;
 /// </summary>
 internal static class UpdateInstaller
 {
+    /// <summary>How long a new version has to run before the previous one's files are thrown away.</summary>
+    private static readonly TimeSpan BackupKeptFor = TimeSpan.FromSeconds(30);
+
     private const int FileOperationAttempts = 20;
     private static readonly TimeSpan FileOperationDelay = TimeSpan.FromMilliseconds(250);
 
@@ -52,8 +55,13 @@ internal static class UpdateInstaller
         }
         catch (Exception ex)
         {
+            // Started before the message, which can sit unread behind a game while the stream is live.
+            bool restarted = await Task.Run(() => TryStartInstalledApp(args));
             MessageBox.Show(
-                $"Uppdateringen kunde inte slutföras.\n\n{ex.Message}",
+                $"Uppdateringen kunde inte slutföras.\n\n{ex.Message}\n\n"
+                    + (restarted
+                        ? "Den tidigare versionen är kvar och har startats igen."
+                        : "Den tidigare versionen är kvar. Starta appen igen för hand."),
                 "Twitch Overlay Helper – uppdatering",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -91,18 +99,56 @@ internal static class UpdateInstaller
             throw new InvalidDataException($"Uppdateringsarkivet innehåller inte {executableName}.");
 
         progress.Report(new UpdateProgress("Installerar uppdateringen…"));
-        InstallFiles(stagingDirectory, installDirectory, backupDirectory);
+        InstallAndStart(stagingDirectory, installDirectory, backupDirectory, () =>
+        {
+            progress.Report(new UpdateProgress("Startar Twitch Overlay Helper igen…"));
+            StartApp(executablePath, "--update-cleanup", workDirectory);
+        });
+    }
 
-        progress.Report(new UpdateProgress("Startar Twitch Overlay Helper igen…"));
-        var restart = new ProcessStartInfo(executablePath)
+    private static void StartApp(string executablePath, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(executablePath)
         {
             UseShellExecute = true,
-            WorkingDirectory = installDirectory
+            WorkingDirectory = Path.GetDirectoryName(executablePath)!
         };
-        restart.ArgumentList.Add("--update-cleanup");
-        restart.ArgumentList.Add(workDirectory);
-        _ = Process.Start(restart)
-            ?? throw new InvalidOperationException("Den uppdaterade appen kunde inte startas igen.");
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        _ = Process.Start(start)
+            ?? throw new InvalidOperationException("Windows kunde inte starta appen.");
+    }
+
+    /// <summary>Starts whatever version is installed, after an update that did not go through.</summary>
+    private static bool TryStartInstalledApp(string[] args)
+    {
+        try
+        {
+            // The update can fail before the old app has closed, and one started then would hand over
+            // to the instance that is on its way out.
+            WaitForProcessToExit(int.Parse(GetRequiredArgument(args, "--process-id")));
+            StartApp(Path.GetFullPath(GetRequiredArgument(args, "--executable-path")));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Installs the new files and starts the app. Puts the previous version back when the new one
+    /// cannot be started, for example because Windows blocks it.
+    /// </summary>
+    internal static void InstallAndStart(string stagingDirectory, string installDirectory, string backupDirectory, Action start)
+    {
+        InstallFiles(stagingDirectory, installDirectory, backupDirectory);
+        try { start(); }
+        catch
+        {
+            foreach (string backupPath in Directory.EnumerateFiles(backupDirectory, "*", SearchOption.AllDirectories))
+            {
+                try { ReplaceFile(backupPath, Path.Combine(installDirectory, Path.GetRelativePath(backupDirectory, backupPath))); }
+                catch { }
+            }
+            throw;
+        }
     }
 
     internal static void InstallFiles(string stagingDirectory, string installDirectory, string backupDirectory)
@@ -295,8 +341,9 @@ internal static class UpdateInstaller
     }
 
     /// <summary>
-    /// Called by the freshly started app: the updater that unpacked it is still exiting, so its temp
-    /// folder is deleted in the background rather than on the startup path.
+    /// Called by a freshly installed version once its window is up. Deletes the updater's temp
+    /// folder in the background, after the app has run long enough to show that it works: the folder
+    /// holds the previous version's files.
     /// </summary>
     public static void ScheduleCleanup(string[] args)
     {
@@ -313,6 +360,12 @@ internal static class UpdateInstaller
         {
             return;
         }
-        _ = DeleteWorkDirectoryAsync(workDirectory);
+        _ = DeleteWhenProvenAsync(workDirectory);
+    }
+
+    private static async Task DeleteWhenProvenAsync(string workDirectory)
+    {
+        await Task.Delay(BackupKeptFor);
+        await DeleteWorkDirectoryAsync(workDirectory);
     }
 }

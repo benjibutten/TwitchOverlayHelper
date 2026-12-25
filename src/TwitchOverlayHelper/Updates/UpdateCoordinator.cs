@@ -33,6 +33,8 @@ internal static class UpdateCoordinator
         if (Interlocked.Exchange(ref _checkInProgress, 1) != 0)
             return;
 
+        // An automatic check that fails is nobody's problem until the user has said yes to an update.
+        bool userIsWaiting = manual;
         try
         {
             UpdateInfo? update = await Service.CheckAsync(currentVersion, manual);
@@ -56,6 +58,7 @@ internal static class UpdateCoordinator
             if (answer != MessageBoxResult.Yes)
                 return;
 
+            userIsWaiting = true;
             var progressWindow = new UpdateProgressWindow(owner);
             owner.IsEnabled = false;
             progressWindow.Show();
@@ -80,7 +83,7 @@ internal static class UpdateCoordinator
         catch (Exception ex)
         {
             AppLog.Error("Uppdateringskontrollen misslyckades.", ex);
-            if (manual)
+            if (userIsWaiting)
                 MessageBox.Show(owner, $"Kunde inte söka efter eller förbereda uppdateringen.\n\n{ex.Message}", Caption, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally

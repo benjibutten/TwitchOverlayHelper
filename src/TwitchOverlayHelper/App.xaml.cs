@@ -39,9 +39,6 @@ public partial class App : Application
             return;
         }
 
-        // Set when this process is the freshly installed build: the updater's temp folder is still on disk.
-        UpdateInstaller.ScheduleCleanup(e.Args);
-
         InstallCrashHandlers();
         bool startMinimized = e.Args.Contains("--minimized", StringComparer.OrdinalIgnoreCase);
 
@@ -78,7 +75,12 @@ public partial class App : Application
 
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        try { ShowMainWindow(startMinimized); }
+        try
+        {
+            ShowMainWindow(startMinimized);
+            // Last, so a build that cannot get this far leaves the previous version's files behind.
+            UpdateInstaller.ScheduleCleanup(e.Args);
+        }
         catch (Exception ex)
         {
             // Without a window the process would stay behind unseen, holding the single-instance
