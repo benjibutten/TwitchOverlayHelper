@@ -55,9 +55,7 @@ public partial class OverlayWindow : Window
     /// </summary>
     private readonly AnimatedEmoteLoader _chatGifs = new(EmoteHttpClient, MaxGifBytes, MaxGifCacheBytes);
     private readonly DispatcherTimer _topmostTimer;
-    private readonly Dictionary<string, BitmapImage> _imageCache = new(StringComparer.Ordinal);
-    /// <summary>Insertion order for <see cref="_imageCache"/>, so the cap evicts rather than empties.</summary>
-    private readonly Queue<string> _imageOrder = new();
+    private readonly OverlayImageCache _images = new();
     private RenderSettings? _renderSettings;
     private bool _editMode;
 
@@ -515,7 +513,7 @@ public partial class OverlayWindow : Window
 
             var image = new Image
             {
-                Source = GetImage($"https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/72x72/{imageCode}.png", 72),
+                Source = _images.Get($"https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/72x72/{imageCode}.png", 72),
                 Width = size,
                 Height = size,
                 Stretch = Stretch.Uniform,
@@ -543,7 +541,7 @@ public partial class OverlayWindow : Window
             // A gigantified emote is drawn three times as large, and only the 3.0 variant has the
             // pixels for it – 2.0 stretched to that size is visibly soft.
             string url = $"https://static-cdn.jtvnw.net/emoticons/v2/{Uri.EscapeDataString(emote.EmoteId)}/static/dark/{(giant ? "3.0" : "2.0")}";
-            BitmapImage staticImage = GetImage(url, giant ? 128 : 64);
+            BitmapImage staticImage = _images.Get(url, giant ? 128 : 64);
             image.Source = staticImage;
             EnableAnimation(image, emote.EmoteId, staticImage);
         }
@@ -719,7 +717,7 @@ public partial class OverlayWindow : Window
         {
             try
             {
-                return new Image { Source = GetImage(info!.ImageUrl, 44), Width = 22, Height = 22, Margin = new Thickness(0, 0, 5, 0), ToolTip = info.Title };
+                return new Image { Source = _images.Get(info!.ImageUrl, 44), Width = 22, Height = 22, Margin = new Thickness(0, 0, 5, 0), ToolTip = info.Title };
             }
             catch (UriFormatException) { }
         }
@@ -734,25 +732,6 @@ public partial class OverlayWindow : Window
             _ => (badge.SetId.Length <= 4 ? badge.SetId.ToUpperInvariant() : "◆", Color.FromRgb(96, 101, 122))
         };
         return CreateLabel(text, color);
-    }
-
-    private BitmapImage GetImage(string url, int decodePixelWidth)
-    {
-        string key = decodePixelWidth + ":" + url;
-        if (_imageCache.TryGetValue(key, out BitmapImage? cached)) return cached;
-        // The oldest goes, rather than the whole cache: emptying it would refetch every emote,
-        // badge and emoji on screen from the CDN the moment the cap is reached.
-        while (_imageCache.Count >= 512 && _imageOrder.TryDequeue(out string? oldest))
-            _imageCache.Remove(oldest);
-
-        var image = new BitmapImage();
-        image.BeginInit();
-        image.UriSource = new Uri(url, UriKind.Absolute);
-        image.DecodePixelWidth = decodePixelWidth;
-        image.EndInit();
-        _imageCache[key] = image;
-        _imageOrder.Enqueue(key);
-        return image;
     }
 
     private Border CreateLabel(string text, Color color) => new()
