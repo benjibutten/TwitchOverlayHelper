@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using AwesomeAssertions;
 using TwitchOverlayHelper.Settings;
 using TwitchOverlayHelper.Speech;
 
@@ -287,5 +288,22 @@ public sealed class NameSpeechServiceTests
         Assert.Equal(2, handler.DeepSeekCalls);
         // The audio for the same spoken line is still on disk, so only the cheap step repeats.
         Assert.Equal(1, handler.ElevenLabsCalls);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"\"")]
+    public async Task SpeakAsync_ShouldWarnAndAskAgain_WhenDeepSeekAnsweredWithNothing(string answer)
+    {
+        (AppSettings settings, SpeechSecretStore secrets) = SpeechFixture.Configured();
+        var handler = new StubHandler(answer);
+        NameSpeechService sut = SpeechFixture.Service(settings, handler, secrets);
+
+        NameSpeechResult first = await sut.SpeakAsync("datapataaa");
+        await sut.SpeakAsync("datapataaa");
+
+        first.Spoken.Should().Be("datapataaa");
+        first.Warning.Should().NotBeNull();
+        handler.DeepSeekCalls.Should().Be(2);
     }
 }

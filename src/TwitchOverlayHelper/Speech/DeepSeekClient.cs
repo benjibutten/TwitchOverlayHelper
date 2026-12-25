@@ -43,7 +43,10 @@ public sealed class DeepSeekClient(HttpClient httpClient)
         sniffsprutare1 → Sniffsprutare
         """;
 
-    /// <summary>Returns the line the voice model should read for <paramref name="userName"/>.</summary>
+    /// <summary>
+    /// Returns the line the voice model should read for <paramref name="userName"/>. Throws
+    /// <see cref="SpeechException"/> when DeepSeek refuses or answers without one.
+    /// </summary>
     public async Task<string> RewriteNameAsync(string userName, string apiKey, string model, CancellationToken cancellationToken = default)
     {
         string body = JsonSerializer.Serialize(new
@@ -73,7 +76,9 @@ public sealed class DeepSeekClient(HttpClient httpClient)
         string payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new SpeechException(DescribeError(response.StatusCode, payload));
 
-        return PronunciationText.Clean(ReadContent(payload), userName);
+        string spoken = PronunciationText.Clean(ReadContent(payload), string.Empty);
+        if (spoken.Length == 0) throw new SpeechException("DeepSeek svarade utan någon tolkning.");
+        return spoken;
     }
 
     private static string? ReadContent(string payload)
