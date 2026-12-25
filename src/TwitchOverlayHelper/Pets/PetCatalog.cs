@@ -173,7 +173,8 @@ public sealed class PetCatalog
             edit(manifest);
             File.WriteAllText(manifestPath, manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        // ArgumentException is a manifest that names the same field twice: it reads, but cannot be edited.
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             error = $"Kunde inte skriva {manifestPath}: {ex.Message}";
             return false;
@@ -297,8 +298,14 @@ public sealed class PetCatalog
         var pets = new List<PetDefinition>();
         foreach ((PetDefinition pet, string manifestPath) in LoadFolder(warnings))
         {
+            // Everything about a pet hangs on its id, so a second folder with the same one could be
+            // neither shown nor edited: it would only double the first one's odds in the spin.
+            if (!manifestPaths.TryAdd(pet.Id, manifestPath))
+            {
+                warnings.Add($"{Path.GetFileName(Path.GetDirectoryName(manifestPath))}: id:t \"{pet.Id}\" används redan av en annan mapp.");
+                continue;
+            }
             pets.Add(pet);
-            manifestPaths.TryAdd(pet.Id, manifestPath);
         }
         if (pets.Count == 0) pets.AddRange(Shipped());
 

@@ -73,8 +73,8 @@ public sealed class PetService(AppSettings settings, PetCatalog catalog, PetRegi
         PetRewardRule? rule = pets.RuleFor(redemption.RewardId, redemption.RewardTitle);
 
         // With no rules configured every redemption counts, at the default length and never
-        // refundable.
-        if (rule is null && pets.Rewards.Count > 0) return PetRedemptionResult.NotAPetReward;
+        // refundable. With the pets off as well, nothing says the reward was about a pet at all.
+        if (rule is null && (pets.Rewards.Count > 0 || !pets.Enabled)) return PetRedemptionResult.NotAPetReward;
         bool refundable = rule?.CanRefund == true;
         int minutes = rule?.Minutes ?? pets.LifetimeMinutes;
 

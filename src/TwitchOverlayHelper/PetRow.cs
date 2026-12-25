@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -121,8 +122,8 @@ public sealed class PetRow : INotifyPropertyChanged
 
     /// <summary>
     /// The pet's first spritesheet cell – the standing still frame – as a picture for the list.
-    /// Null for anything that will not decode: the sheets are WebP, and a machine may lack the
-    /// codec Windows decodes them with.
+    /// Null for anything that will not decode: the sheets are WebP, a machine may lack the codec
+    /// Windows decodes them with, and a half-copied file is broken in the middle.
     /// </summary>
     private static ImageSource? LoadPortrait(PetDefinition pet)
     {
@@ -145,7 +146,9 @@ public sealed class PetRow : INotifyPropertyChanged
             return Cell(frame, width, height);
         }
         catch (Exception ex) when (ex is NotSupportedException or FileFormatException or IOException
-                                       or UnauthorizedAccessException or ArgumentException or OverflowException)
+                                       or UnauthorizedAccessException or ArgumentException or OverflowException
+                                       // How the WebP codec reports a damaged file.
+                                       or COMException)
         {
             return null;
         }

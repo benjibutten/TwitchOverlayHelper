@@ -1,3 +1,4 @@
+using AwesomeAssertions;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Pets;
 using TwitchOverlayHelper.Settings;
@@ -489,6 +490,42 @@ public sealed class PetCatalogTests : IDisposable
     }
 
     [Fact]
+    public void Load_ShouldWarnAndKeepTheFirst_WhenTwoFoldersShareAnId()
+    {
+        WritePet("drake", """{ "id": "drake", "displayName": "Draken", "winOnly": true }""");
+        WritePet("drake - kopia", """{ "id": "drake", "displayName": "Kopian", "winOnly": true }""");
+
+        PetCatalog catalog = Catalog();
+
+        catalog.Winnable.Should().ContainSingle().Which.Name.Should().Be("Draken");
+        catalog.Warnings.Should().ContainSingle().Which.Should().Contain("drake - kopia");
+    }
+
+    [Fact]
+    public void TrySetWinnable_ShouldReportTheProblem_WhenTheManifestNamesAFieldTwice()
+    {
+        WritePet("dubbel", """{ "id": "dubbel", "rarity": "vanlig", "rarity": "ovanlig" }""");
+
+        Catalog().TrySetWinnable("dubbel", true, "vanlig", out string error).Should().BeFalse();
+
+        error.Should().Contain("pet.json");
+    }
+
+    [Fact]
+    public void PetRow_ShouldFallBackToTheEmoji_WhenTheSpritesheetIsCutShort()
+    {
+        // A real sheet, half copied: the header is fine and the rest is missing.
+        var fighters = new TwitchOverlayHelper.Fight.FightCatalog(Path.Combine(_folder, "fight"));
+        byte[] whole = File.ReadAllBytes(fighters.Fighters[0].SpriteFile);
+        string cut = Path.Combine(_folder, "halv.webp");
+        File.WriteAllBytes(cut, whole[..(whole.Length / 2)]);
+
+        var row = new PetRow(new PetDefinition("x", "X", "", [], ["🐾"], IsDefault: false, SpriteFile: cut), owners: 0);
+
+        row.Portrait.Should().BeNull();
+    }
+
+    [Fact]
     public void ACustomPetCannotStealABuiltInName()
     {
         WritePet("fusk", """{ "id": "fusk", "displayName": "Blaze", "aliases": ["robo"] }""");
@@ -812,6 +849,18 @@ public sealed class PetServiceTests
 
         Assert.Equal(PetSpawnOutcome.NotAPetReward, result.Outcome);
         Assert.False(result.Refundable);
+    }
+
+    [Fact]
+    public void HandleRedemption_ShouldNotClaimTheReward_WhenPetsAreOffAndNoRewardIsSetUp()
+    {
+        (PetService service, _, AppSettings settings) = Build();
+        settings.Pets.Rewards = [];
+        settings.Pets.Enabled = false;
+
+        PetRedemptionResult result = service.HandleRedemption(Redemption("hydrate", "Drick vatten", null));
+
+        result.Outcome.Should().Be(PetSpawnOutcome.NotAPetReward);
     }
 
     [Fact]
