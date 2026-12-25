@@ -9,7 +9,7 @@ namespace TwitchOverlayHelper.Storage;
 public static class ProfilePaths
 {
     /// <summary>The folder holding settings, nicknames, credentials, pets, caches and logs.</summary>
-    public static string Root { get; } = Path.Combine(
+    public static string Root { get; internal set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "TwitchOverlayHelper");
 

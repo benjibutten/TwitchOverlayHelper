@@ -72,6 +72,10 @@ jobs:
         shell: pwsh
         run: dotnet restore $env:PROJECT_PATH
 
+      - name: Run tests
+        shell: pwsh
+        run: dotnet test tests/TwitchOverlayHelper.Tests/TwitchOverlayHelper.Tests.csproj -c Release
+
       - name: Publish app
         shell: pwsh
         run: |

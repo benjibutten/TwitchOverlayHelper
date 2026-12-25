@@ -33,3 +33,7 @@ jobs:
       - name: Build app
         shell: pwsh
         run: dotnet build $env:PROJECT_PATH -c Release --no-restore
+
+      - name: Run tests
+        shell: pwsh
+        run: dotnet test tests/TwitchOverlayHelper.Tests/TwitchOverlayHelper.Tests.csproj -c Release
