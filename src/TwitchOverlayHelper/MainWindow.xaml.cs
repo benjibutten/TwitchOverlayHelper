@@ -1573,7 +1573,7 @@ public partial class MainWindow : Window
         _swept = complete;
         RunOnUi(() => PetRewardStatusText.Text = complete
             ? "Kön är genomgången."
-            : "Kunde inte läsa hela kön – försöker igen vid nästa anslutning.");
+            : "Kunde inte gå igenom hela kön – försöker igen vid nästa anslutning.");
     }
 
     private async Task LoadRewardNamesAsync(string broadcasterId)

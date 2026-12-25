@@ -19,11 +19,14 @@ internal sealed class FakeRedemptionGateway : IRedemptionGateway
     /// <summary>The same for reading a queue, which fails on its own and has its own consequence.</summary>
     public Func<Exception?>? FailNextRead { get; set; }
 
+    /// <summary>When Twitch's reply arrives, for the paths where something happens while a call is under way.</summary>
+    public Func<Task>? Reply { get; set; }
+
     public Task AnswerAsync(string rewardId, string redemptionId, RedemptionStatus status, CancellationToken token)
     {
         if (FailNext?.Invoke() is { } failure) return Task.FromException(failure);
         Answers.Add((rewardId, redemptionId, status));
-        return Task.CompletedTask;
+        return Reply?.Invoke() ?? Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<QueuedRedemption>> GetUnfulfilledAsync(string rewardId, CancellationToken token)

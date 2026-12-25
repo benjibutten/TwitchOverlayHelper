@@ -26,7 +26,9 @@ En inlösen markeras som klar först när peten levt färdigt, inte när den spa
 - overlayen försvinner mitt i (en omladdning i OBS hinner tillbaka och kostar ingenting),
 - du stänger av pets i appen medan pets lever.
 
-Återbetalar du själv i Twitchs kö tas peten bort här också. Byter du kanal töms gräsmattan.
+Återbetalar du själv i Twitchs kö tas peten bort här också, om inte samma tittare har en inlösen till på den. Byter du kanal töms gräsmattan.
+
+Går Twitch inte att nå väntar svaret i appen och skickas igen tills det går fram. En återbetalning går alltså inte förlorad i ett avbrott, och en pet som levt klart betalas inte tillbaka efteråt. Stänger du appen innan Twitch är tillbaka är svaret borta, och då betalar genomgången nedan tillbaka inlösen.
 
 ### Det som löstes in medan appen inte lyssnade
 
