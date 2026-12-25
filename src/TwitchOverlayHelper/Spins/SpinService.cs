@@ -456,7 +456,7 @@ public sealed class SpinService(
 
     /// <summary>
     /// Raises the verdict for a debt already on disk. Does nothing for null, nor while the debt is
-    /// still waiting to be written: told now, Twitch would keep the points for a prize a crash could
+    /// still waiting to be written: told too early, Twitch would keep the points for a prize a crash could
     /// lose, and left open the redemption is paid back instead. <see cref="Tick"/> raises it later.
     /// </summary>
     private void Raise(SpinOwedFulfilment? debt)
@@ -581,7 +581,7 @@ public sealed class SpinService(
 
     private DateTimeOffset GiftDeadline(DateTimeOffset from) => from + TimeSpan.FromMinutes(settings.Spin.GiftTimeoutMinutes);
 
-    /// <summary>The latest a spin queued now can have left the stage, every reel ahead of it included.</summary>
+    /// <summary>The latest the next spin queued can have left the stage, every reel ahead of it included.</summary>
     private DateTimeOffset ReelsOutBy() =>
         DateTimeOffset.UtcNow + (QueueLength + 1) * (TimeSpan.FromSeconds(settings.Spin.SpinSeconds) + AckMargin);
 

@@ -101,7 +101,7 @@ public sealed class BotSender : IAsyncDisposable
     public event Action<string>? Failed;
 
     /// <summary>
-    /// Whether a chat message with this text is the line being written right now. The chat
+    /// Whether a chat message with this text is the line being written. The chat
     /// connection raises its echo of a line before the send returns.
     /// </summary>
     public bool IsWriting(string text) =>
