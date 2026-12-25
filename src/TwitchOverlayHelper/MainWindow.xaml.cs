@@ -1395,9 +1395,6 @@ public partial class MainWindow : Window
         try
         {
             await _chatClient.DisconnectAsync();
-            // Checked first so an authenticated connection is not attempted when no token can be
-            // had. The connection asks again per attempt, but the answer is cached.
-            if (authenticated && await _session.TryGetIrcTokenAsync() is null) return;
             await _chatClient.ConnectAsync(
                 _settings.Channel,
                 _session.Login,

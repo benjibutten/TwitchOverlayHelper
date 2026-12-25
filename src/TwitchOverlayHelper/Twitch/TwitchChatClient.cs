@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text;
@@ -12,6 +13,14 @@ public sealed class TwitchChatClient : IAsyncDisposable
     // delivered: silence proves nothing, and failing would make the dock offer a message that
     // may have gone out for sending again.
     private static readonly TimeSpan EchoTimeout = TimeSpan.FromSeconds(5);
+
+    // How long an answer that never came may still turn up and be mistaken for a later line's.
+    private static readonly TimeSpan LateAnswerWindow = TimeSpan.FromSeconds(30);
+
+    internal Uri ServerUri { get; init; } = new("wss://irc-ws.chat.twitch.tv:443");
+
+    // How often an anonymous connection asks again for the token it could not get.
+    internal TimeSpan TokenRetryInterval { get; init; } = TimeSpan.FromSeconds(30);
 
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private CancellationTokenSource? _lifetime;
@@ -35,11 +44,11 @@ public sealed class TwitchChatClient : IAsyncDisposable
     // carried.
     private ClientWebSocket? _echoSocket;
 
-    // How many answers are owed to sends that gave up waiting. USERSTATE does not say which line
-    // it answers, so a late answer must be discarded rather than handed to the next send: a send
-    // without an id only loses pin and delete, while one with the wrong id pins or deletes
-    // somebody else's message.
-    private int _staleEchoAnswers;
+    // Until when (in Stopwatch ticks) an answer may belong to an earlier send that gave up waiting.
+    // USERSTATE does not say which line it answers, so its message id cannot be trusted meanwhile: a
+    // line without an id only loses pin and delete, while one with the wrong id pins or deletes
+    // another message.
+    private long _idsUncertainUntil;
 
     /// <summary>
     /// Works out which words in a line we wrote were emotes, for the echo of our own messages.
@@ -97,8 +106,8 @@ public sealed class TwitchChatClient : IAsyncDisposable
             deadline.CancelAfter(EchoTimeout);
             await using CancellationTokenRegistration giveUp = deadline.Token.Register(() => waiter.TrySetResult(null));
             answer = await waiter.Task.ConfigureAwait(false);
-            // The answer is late rather than absent; the read loop must not give it to the next line.
-            if (answer is null) Interlocked.Increment(ref _staleEchoAnswers);
+            if (answer is null)
+                Volatile.Write(ref _idsUncertainUntil, Stopwatch.GetTimestamp() + (long)(LateAnswerWindow.TotalSeconds * Stopwatch.Frequency));
         }
         finally
         {
@@ -190,14 +199,16 @@ public sealed class TwitchChatClient : IAsyncDisposable
 
     private async Task RunWithReconnectAsync(string channel, string? userName, Func<CancellationToken, Task<string?>>? tokenProvider, CancellationToken token)
     {
-        int attempt = 0;
+        var backoff = new ReconnectBackoff(stepSeconds: 2, maxSeconds: 20);
+        string connecting = "Ansluter …";
         while (!token.IsCancellationRequested)
         {
+            long started = Stopwatch.GetTimestamp();
             try
             {
-                StatusChanged?.Invoke(attempt == 0 ? "Ansluter …" : "Återansluter …");
+                StatusChanged?.Invoke(connecting);
+                connecting = "Återansluter …";
                 await RunConnectionAsync(channel, userName, tokenProvider, token).ConfigureAwait(false);
-                attempt = 0;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
             catch (TwitchAuthenticationException ex)
@@ -208,10 +219,9 @@ public sealed class TwitchChatClient : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                attempt++;
-                int delay = Math.Min(20, 2 * attempt);
-                StatusChanged?.Invoke($"Kontakt tappad – nytt försök om {delay} s ({ex.Message})");
-                await Task.Delay(TimeSpan.FromSeconds(delay), token).ConfigureAwait(false);
+                TimeSpan delay = backoff.AfterFailure(Stopwatch.GetElapsedTime(started));
+                StatusChanged?.Invoke($"Kontakt tappad – nytt försök om {delay.TotalSeconds:0} s ({ex.Message})");
+                await Task.Delay(delay, token).ConfigureAwait(false);
             }
         }
     }
@@ -224,13 +234,21 @@ public sealed class TwitchChatClient : IAsyncDisposable
         finally { ConnectionStopped?.Invoke(); }
     }
 
+    /// <summary>
+    /// Runs one connection until it breaks, which throws. Returns only when a connection that had to
+    /// go in anonymously can be replaced by a logged-in one.
+    /// </summary>
     private async Task RunConnectionAsync(string channel, string? userName, Func<CancellationToken, Task<string?>>? tokenProvider, CancellationToken token)
     {
         // Fetched before the socket opens so a refresh does not run down Twitch's login timeout.
         string? oauthToken = tokenProvider is null ? null : await tokenProvider(token).ConfigureAwait(false);
 
         using var socket = new ClientWebSocket();
-        await socket.ConnectAsync(new Uri("wss://irc-ws.chat.twitch.tv:443"), token).ConfigureAwait(false);
+        // Pings Twitch and gives up without an answer. A network that dies silently leaves the
+        // socket open otherwise, and the chat looks quiet instead of lost.
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(20);
+        await socket.ConnectAsync(ServerUri, token).ConfigureAwait(false);
 
         bool authenticated = !string.IsNullOrWhiteSpace(userName) && !string.IsNullOrWhiteSpace(oauthToken);
         string nick = authenticated ? userName!.Trim().ToLowerInvariant() : $"justinfan{Random.Shared.Next(10000, 99999)}";
@@ -247,22 +265,39 @@ public sealed class TwitchChatClient : IAsyncDisposable
         _activeSocket = socket;
         _joinedChannel = channel;
         // Answers owed by the previous connection died with it.
-        Volatile.Write(ref _staleEchoAnswers, 0);
+        Volatile.Write(ref _idsUncertainUntil, 0);
         _login = authenticated ? nick : string.Empty;
         CanSend = authenticated;
         // Reading the chat matters more than sending in it: when a token cannot be had right now,
-        // the connection continues anonymously instead of leaving the reader with nothing.
-        StatusChanged?.Invoke(tokenProvider is not null && !authenticated
-            ? $"Live • #{channel} • utan inloggning"
-            : $"Live • #{channel}");
+        // the connection starts out anonymously instead of leaving the reader with nothing.
+        bool tokenMissing = tokenProvider is not null && !authenticated;
+        StatusChanged?.Invoke(tokenMissing ? $"Live • #{channel} • utan inloggning" : $"Live • #{channel}");
         try
         {
-            await ReadLoopAsync(socket, token).ConfigureAwait(false);
+            if (tokenMissing) await ReadUntilTokenAsync(socket, tokenProvider!, token).ConfigureAwait(false);
+            else await ReadLoopAsync(socket, token).ConfigureAwait(false);
         }
         finally
         {
             if (ReferenceEquals(_activeSocket, socket)) { _activeSocket = null; CanSend = false; }
         }
+    }
+
+    /// <summary>Reads the chat, and returns when <paramref name="tokenProvider"/> has a token to give.</summary>
+    private async Task ReadUntilTokenAsync(ClientWebSocket socket, Func<CancellationToken, Task<string?>> tokenProvider, CancellationToken token)
+    {
+        Task reading = ReadLoopAsync(socket, token);
+        while (true)
+        {
+            Task finished = await Task.WhenAny(reading, Task.Delay(TokenRetryInterval, token)).ConfigureAwait(false);
+            if (finished == reading) { await reading.ConfigureAwait(false); return; }
+            token.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(await tokenProvider(token).ConfigureAwait(false))) break;
+        }
+
+        socket.Abort();
+        try { await reading.ConfigureAwait(false); }
+        catch (Exception) when (!token.IsCancellationRequested) { /* The abort is what ended it. */ }
     }
 
     private async Task ReadLoopAsync(ClientWebSocket socket, CancellationToken token)
@@ -310,14 +345,10 @@ public sealed class TwitchChatClient : IAsyncDisposable
 
                     // A refused PRIVMSG gets this and no USERSTATE. Only handed to a waiter on this
                     // same connection.
-                    if (IrcMessageParser.TryParseSendRefusal(line, out string? refusal))
+                    if (IrcMessageParser.TryParseSendRefusal(line, out string? refusal) && ReferenceEquals(_echoSocket, socket))
                     {
-                        if (SpendStaleAnswer()) continue;
-                        if (ReferenceEquals(_echoSocket, socket))
-                        {
-                            Interlocked.Exchange(ref _echoWaiter, null)?.TrySetResult(new EchoAnswer(null, refusal));
-                            continue;
-                        }
+                        Interlocked.Exchange(ref _echoWaiter, null)?.TrySetResult(new EchoAnswer(null, refusal));
+                        continue;
                     }
                 }
                 if (discoveredRoom is null)
@@ -334,7 +365,7 @@ public sealed class TwitchChatClient : IAsyncDisposable
                 {
                     // Also sent on JOIN, when nobody is waiting. Scoped to the sending connection so
                     // a reconnect greeting cannot confirm a send that went out on the old socket.
-                    if (SpendStaleAnswer()) continue;
+                    if (Stopwatch.GetTimestamp() < Volatile.Read(ref _idsUncertainUntil)) userState = userState! with { MessageId = null };
                     if (ReferenceEquals(_echoSocket, socket))
                         Interlocked.Exchange(ref _echoWaiter, null)?.TrySetResult(new EchoAnswer(userState, null));
                     continue;
@@ -346,17 +377,6 @@ public sealed class TwitchChatClient : IAsyncDisposable
             pending.Clear();
             pending.Append(buffered, start, buffered.Length - start);
         }
-    }
-
-    /// <summary>
-    /// Takes one answer off the debt left by sends that timed out. Returns true when the current
-    /// answer belongs to such a send and must be discarded. Call only from the read loop.
-    /// </summary>
-    private bool SpendStaleAnswer()
-    {
-        if (Volatile.Read(ref _staleEchoAnswers) <= 0) return false;
-        Interlocked.Decrement(ref _staleEchoAnswers);
-        return true;
     }
 
     private static async Task SendAsync(ClientWebSocket socket, string message, CancellationToken token)

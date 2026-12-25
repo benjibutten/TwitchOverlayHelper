@@ -1,4 +1,6 @@
+using System.IO;
 using System.Net.Http;
+using TwitchOverlayHelper.Diagnostics;
 
 namespace TwitchOverlayHelper.Twitch;
 
@@ -10,6 +12,9 @@ public sealed record SessionState(bool IsLoggedIn, string Login, string UserId, 
 /// </summary>
 public sealed class TwitchSession : IDisposable
 {
+    // Twitch wants a token in use validated at least once an hour.
+    private static readonly TimeSpan ValidationInterval = TimeSpan.FromMinutes(30);
+
     private readonly TwitchAuth _auth;
     private readonly TokenStore _tokenStore;
     private readonly IReadOnlyList<string> _scopes;
@@ -91,12 +96,11 @@ public sealed class TwitchSession : IDisposable
 
             _accessToken = tokens.AccessToken;
             _validatedAt = DateTimeOffset.UtcNow;
-            _credentials = new StoredCredentials(tokens.RefreshToken, clientId, identity.Login, identity.UserId, identity.Scopes);
-            _tokenStore.Save(_credentials);
+            StoreCredentials(new StoredCredentials(tokens.RefreshToken, clientId, identity.Login, identity.UserId, identity.Scopes));
             _error = null;
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) when (ex is TwitchAuthException or HttpRequestException)
+        catch (TwitchAuthException ex)
         {
             _error = ex.Message;
         }
@@ -133,49 +137,43 @@ public sealed class TwitchSession : IDisposable
             await _auth.RevokeAsync(clientId, token, CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Returns a token known to be valid, refreshing it when the cached one has aged out.</summary>
+    /// <summary>
+    /// Returns a token known to be valid, renewing it when it is about to run out. Throws
+    /// <see cref="TwitchAuthTransientException"/> when Twitch cannot answer right now, which leaves
+    /// the login intact, and any other <see cref="TwitchAuthException"/> when there is no login.
+    /// </summary>
     public async Task<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
     {
-        StoredCredentials? credentials = _credentials
-            ?? throw new TwitchAuthException("Du är inte inloggad på Twitch.");
+        if (_credentials is not null && ValidatedToken() is { } known) return known;
 
-        // Twitch tokens live for hours; re-validating every 30 minutes keeps us ahead of expiry
-        // without a request per action.
-        if (_accessToken is not null && DateTimeOffset.UtcNow - _validatedAt < TimeSpan.FromMinutes(30))
-            return _accessToken;
-
-        int generation = Volatile.Read(ref _generation);
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        int generation = Volatile.Read(ref _generation);
         try
         {
-            if (_accessToken is not null && DateTimeOffset.UtcNow - _validatedAt < TimeSpan.FromMinutes(30))
-                return _accessToken;
+            // Read under the lock: another caller may just have spent the refresh token.
+            StoredCredentials credentials = _credentials ?? throw NotLoggedIn();
+            if (ValidatedToken() is { } token) return token;
 
-            TwitchTokens tokens = await _auth.RefreshAsync(credentials.ClientId, credentials.RefreshToken, cancellationToken).ConfigureAwait(false);
-            TwitchIdentity identity = await _auth.ValidateAsync(tokens.AccessToken, cancellationToken).ConfigureAwait(false);
+            // A refresh token works once, so an answer lost on its way here costs the whole login.
+            // A token with time left on it is therefore validated rather than replaced.
+            TwitchIdentity? identity = _accessToken is null
+                ? null
+                : await ValidateOrNullAsync(_accessToken, cancellationToken).ConfigureAwait(false);
+            if (identity is null || identity.ExpiresIn <= ValidationInterval)
+            {
+                credentials = await RefreshAsync(credentials, generation).ConfigureAwait(false);
+                identity = await _auth.ValidateAsync(_accessToken!, cancellationToken).ConfigureAwait(false);
+            }
 
             // A logout landed while Twitch was answering. Saving now would sign the user back in.
-            if (Volatile.Read(ref _generation) != generation)
-                throw new TwitchAuthException("Du är inte inloggad på Twitch.");
+            if (Volatile.Read(ref _generation) != generation) throw NotLoggedIn();
 
-            _accessToken = tokens.AccessToken;
             _validatedAt = DateTimeOffset.UtcNow;
-            _credentials = credentials with
-            {
-                RefreshToken = tokens.RefreshToken.Length > 0 ? tokens.RefreshToken : credentials.RefreshToken,
-                Login = identity.Login,
-                UserId = identity.UserId,
-                Scopes = identity.Scopes
-            };
-            _tokenStore.Save(_credentials);
-            return _accessToken;
+            StoreCredentials(credentials with { Login = identity.Login, UserId = identity.UserId, Scopes = identity.Scopes });
+            return _accessToken!;
         }
-        catch (TwitchAuthTransientException)
-        {
-            // Twitch was unreachable or busy; the saved refresh token is still valid.
-            throw;
-        }
-        catch (TwitchAuthException)
+        catch (TwitchAuthException ex) when (ex is not TwitchAuthTransientException
+            && _credentials is not null && Volatile.Read(ref _generation) == generation)
         {
             // A refresh token Twitch has rejected will never work again – force a clean re-login.
             _credentials = null;
@@ -187,12 +185,53 @@ public sealed class TwitchSession : IDisposable
         finally { _refreshLock.Release(); }
     }
 
-    /// <summary>The IRC password format, so the authenticated chat connection can send messages.</summary>
+    private static TwitchAuthException NotLoggedIn() => new("Du är inte inloggad på Twitch.");
+
+    private string? ValidatedToken() =>
+        DateTimeOffset.UtcNow - _validatedAt < ValidationInterval ? _accessToken : null;
+
+    /// <summary>Who the token belongs to, or null when Twitch no longer accepts it.</summary>
+    private async Task<TwitchIdentity?> ValidateOrNullAsync(string accessToken, CancellationToken cancellationToken)
+    {
+        try { return await _auth.ValidateAsync(accessToken, cancellationToken).ConfigureAwait(false); }
+        catch (TwitchAuthException ex) when (ex is not TwitchAuthTransientException) { return null; }
+    }
+
+    /// <summary>
+    /// Trades the refresh token for a new pair and stores it. Takes no cancellation token: Twitch has
+    /// spent the old refresh token once it answers, so the answer must be waited for and saved.
+    /// </summary>
+    private async Task<StoredCredentials> RefreshAsync(StoredCredentials credentials, int generation)
+    {
+        TwitchTokens tokens = await _auth.RefreshAsync(credentials.ClientId, credentials.RefreshToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _generation) != generation) throw NotLoggedIn();
+
+        _accessToken = tokens.AccessToken;
+        if (tokens.RefreshToken.Length > 0) credentials = credentials with { RefreshToken = tokens.RefreshToken };
+        StoreCredentials(credentials);
+        return credentials;
+    }
+
+    private void StoreCredentials(StoredCredentials credentials)
+    {
+        _credentials = credentials;
+        try { _tokenStore.Save(credentials); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The login keeps working from memory, and the next validation saves it again.
+            AppLog.Warn($"Twitch-inloggningen kunde inte sparas: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The IRC password, so the authenticated chat connection can send messages. Null when logged out,
+    /// and also when Twitch cannot answer right now; <see cref="IsLoggedIn"/> tells the two apart.
+    /// </summary>
     public async Task<string?> TryGetIrcTokenAsync(CancellationToken cancellationToken = default)
     {
         if (!IsLoggedIn) return null;
         try { return await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is TwitchAuthException or HttpRequestException) { return null; }
+        catch (TwitchAuthException) { return null; }
     }
 
     public void Dispose()

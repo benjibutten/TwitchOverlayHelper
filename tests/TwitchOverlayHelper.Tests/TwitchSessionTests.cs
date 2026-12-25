@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using AwesomeAssertions;
 using TwitchOverlayHelper.Twitch;
 
 namespace TwitchOverlayHelper.Tests;
@@ -9,6 +10,7 @@ namespace TwitchOverlayHelper.Tests;
 internal sealed class TwitchAuthHandler : HttpMessageHandler
 {
     private readonly Queue<(HttpStatusCode Status, string Body)> _tokenResponses = new();
+    private readonly Queue<(HttpStatusCode Status, string Body)> _validateResponses = new();
 
     public TaskCompletionSource RefreshStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseRefresh { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -17,12 +19,19 @@ internal sealed class TwitchAuthHandler : HttpMessageHandler
 
     public void QueueTokenResponse(HttpStatusCode status, string body) => _tokenResponses.Enqueue((status, body));
 
+    public void QueueValidateResponse(HttpStatusCode status, string body) => _validateResponses.Enqueue((status, body));
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         string path = request.RequestUri!.AbsolutePath;
 
         if (path.EndsWith("/validate", StringComparison.Ordinal))
-            return Json(HttpStatusCode.OK, """{"user_id":"42","login":"streamern","scopes":["chat:read"]}""");
+        {
+            (HttpStatusCode validateStatus, string validateBody) = _validateResponses.Count > 0
+                ? _validateResponses.Dequeue()
+                : (HttpStatusCode.OK, """{"user_id":"42","login":"streamern","scopes":["chat:read"]}""");
+            return Json(validateStatus, validateBody);
+        }
 
         if (path.EndsWith("/revoke", StringComparison.Ordinal)) return new HttpResponseMessage(HttpStatusCode.OK);
 
@@ -88,6 +97,106 @@ public sealed class TwitchSessionTests
         Assert.Equal(1, handler.TokenCalls);
         session.Dispose();
     }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_ShouldStoreTheNewRefreshToken_WhenTwitchCannotValidateIt()
+    {
+        var handler = new TwitchAuthHandler();
+        handler.QueueValidateResponse(HttpStatusCode.ServiceUnavailable, "{}");
+        using var client = new HttpClient(handler);
+        (TwitchSession sut, TokenStore store) = LoggedIn(client);
+
+        await sut.Invoking(s => s.GetAccessTokenAsync()).Should().ThrowAsync<TwitchAuthTransientException>();
+
+        sut.IsLoggedIn.Should().BeTrue();
+        store.Load()!.RefreshToken.Should().Be("ny-refresh");
+        sut.Dispose();
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_ShouldReuseTheToken_WhenItValidatesWithTimeLeft()
+    {
+        var handler = new TwitchAuthHandler();
+        handler.QueueValidateResponse(HttpStatusCode.ServiceUnavailable, "{}");
+        handler.QueueValidateResponse(HttpStatusCode.OK, """{"user_id":"42","login":"streamern","scopes":["chat:read"],"expires_in":14000}""");
+        using var client = new HttpClient(handler);
+        (TwitchSession sut, _) = LoggedIn(client);
+        await sut.Invoking(s => s.GetAccessTokenAsync()).Should().ThrowAsync<TwitchAuthTransientException>();
+
+        string token = await sut.GetAccessTokenAsync();
+
+        token.Should().Be("ny-token");
+        handler.TokenCalls.Should().Be(1);
+        sut.Dispose();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, """{"message":"invalid access token"}""")]
+    [InlineData(HttpStatusCode.OK, """{"user_id":"42","login":"streamern","scopes":["chat:read"],"expires_in":60}""")]
+    public async Task GetAccessTokenAsync_ShouldRefresh_WhenTheTokenIsSpentOrAboutToExpire(HttpStatusCode status, string body)
+    {
+        var handler = new TwitchAuthHandler();
+        handler.QueueValidateResponse(HttpStatusCode.ServiceUnavailable, "{}");
+        handler.QueueValidateResponse(status, body);
+        handler.QueueTokenResponse(HttpStatusCode.OK, """{"access_token":"token-1","refresh_token":"refresh-1"}""");
+        handler.QueueTokenResponse(HttpStatusCode.OK, """{"access_token":"token-2","refresh_token":"refresh-2"}""");
+        using var client = new HttpClient(handler);
+        (TwitchSession sut, TokenStore store) = LoggedIn(client);
+        await sut.Invoking(s => s.GetAccessTokenAsync()).Should().ThrowAsync<TwitchAuthTransientException>();
+
+        string token = await sut.GetAccessTokenAsync();
+
+        token.Should().Be("token-2");
+        store.Load()!.RefreshToken.Should().Be("refresh-2");
+        sut.Dispose();
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_ShouldStoreTheNewRefreshToken_WhenTheCallerGivesUpMidRefresh()
+    {
+        var handler = new TwitchAuthHandler { GateRefresh = true };
+        using var client = new HttpClient(handler);
+        (TwitchSession sut, TokenStore store) = LoggedIn(client);
+        using var caller = new CancellationTokenSource();
+
+        Task<string> refresh = sut.GetAccessTokenAsync(caller.Token);
+        await handler.RefreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await caller.CancelAsync();
+        handler.ReleaseRefresh.TrySetResult();
+
+        // Whether the caller still gets an answer is beside the point; the login must survive.
+        await Task.WhenAny(refresh);
+        store.Load()!.RefreshToken.Should().Be("ny-refresh");
+        sut.Dispose();
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_ShouldLogOut_WhenTwitchRejectsTheRefreshToken()
+    {
+        var handler = new TwitchAuthHandler();
+        handler.QueueTokenResponse(HttpStatusCode.BadRequest, """{"status":400,"message":"Invalid refresh token"}""");
+        using var client = new HttpClient(handler);
+        (TwitchSession sut, TokenStore store) = LoggedIn(client);
+
+        await sut.Invoking(s => s.GetAccessTokenAsync()).Should().ThrowAsync<TwitchAuthException>();
+
+        sut.IsLoggedIn.Should().BeFalse();
+        store.Load().Should().BeNull();
+        sut.Dispose();
+    }
+
+    [Fact]
+    public async Task GetAccessTokenAsync_ShouldKeepTheLogin_WhenTwitchDoesNotAnswerInTime()
+    {
+        var handler = new TwitchAuthHandler { GateRefresh = true };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(200) };
+        (TwitchSession sut, _) = LoggedIn(client);
+
+        await sut.Invoking(s => s.GetAccessTokenAsync()).Should().ThrowAsync<TwitchAuthTransientException>();
+
+        sut.IsLoggedIn.Should().BeTrue();
+        sut.Dispose();
+    }
 }
 
 public sealed class TwitchAuthTests
@@ -123,5 +232,19 @@ public sealed class TwitchAuthTests
         TwitchTokens tokens = await auth.AwaitApprovalAsync("client", new DeviceCodePrompt("device", "ABCD", "uri", 60, 0));
 
         Assert.Equal("token", tokens.AccessToken);
+    }
+
+    [Fact]
+    public async Task AwaitApprovalAsync_ShouldKeepPolling_WhenTwitchIsBrieflyUnavailable()
+    {
+        var handler = new TwitchAuthHandler();
+        handler.QueueTokenResponse(HttpStatusCode.ServiceUnavailable, "{}");
+        handler.QueueTokenResponse(HttpStatusCode.OK, """{"access_token":"token","refresh_token":"refresh","scope":[]}""");
+        using var client = new HttpClient(handler);
+        var sut = new TwitchAuth(client);
+
+        TwitchTokens tokens = await sut.AwaitApprovalAsync("client", new DeviceCodePrompt("device", "ABCD", "uri", 60, 0));
+
+        tokens.AccessToken.Should().Be("token");
     }
 }

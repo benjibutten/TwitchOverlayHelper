@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -28,11 +30,17 @@ public sealed record EventSubCoverage(bool Redemptions, bool Shoutouts, bool Pow
 /// </summary>
 public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient api) : IAsyncDisposable
 {
-    private const string SocketUrl = "wss://eventsub.wss.twitch.tv/ws";
-
     // Twitch allows 300 enabled subscriptions per WebSocket session and 3 sockets with enabled
     // subscriptions per client id. We open one socket and ask for a handful, so neither is close.
     private const int KeepaliveSeconds = 30;
+
+    internal string SocketUrl { get; init; } = "wss://eventsub.wss.twitch.tv/ws";
+
+    // Twitch sends something at least every KeepaliveSeconds; the margin is for the network.
+    internal TimeSpan SilenceLimit { get; init; } = TimeSpan.FromSeconds(KeepaliveSeconds + 10);
+
+    // How long before topics Twitch was too busy to answer for are asked for again.
+    internal TimeSpan SubscribeRetryInterval { get; init; } = TimeSpan.FromSeconds(30);
 
     private CancellationTokenSource? _lifetime;
     private Task? _runTask;
@@ -163,16 +171,16 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
     /// <summary>Same shape as the chat client's reconnect loop: back off, and never spin on a refusal.</summary>
     private async Task RunWithReconnectAsync(string broadcasterId, EventSubPlan plan, CancellationToken token)
     {
-        int attempt = 0;
+        var backoff = new ReconnectBackoff(stepSeconds: 3, maxSeconds: 30);
         while (!token.IsCancellationRequested)
         {
+            long started = Stopwatch.GetTimestamp();
             try
             {
                 await RunSessionAsync(SocketUrl, broadcasterId, plan, token).ConfigureAwait(false);
-                attempt = 0;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
-            catch (TwitchAuthException ex)
+            catch (TwitchAuthException ex) when (ex is not TwitchAuthTransientException)
             {
                 // The login is gone or rejected; retrying with it would loop forever.
                 StatusChanged?.Invoke($"Händelser av: {ex.Message}");
@@ -180,10 +188,9 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
             }
             catch (Exception ex)
             {
-                attempt++;
-                int delay = Math.Min(30, 3 * attempt);
-                StatusChanged?.Invoke($"Händelser tappade kontakten – nytt försök om {delay} s ({ex.Message})");
-                try { await Task.Delay(TimeSpan.FromSeconds(delay), token).ConfigureAwait(false); }
+                TimeSpan delay = backoff.AfterFailure(Stopwatch.GetElapsedTime(started));
+                StatusChanged?.Invoke($"Händelser tappade kontakten – nytt försök om {delay.TotalSeconds:0} s ({ex.Message})");
+                try { await Task.Delay(delay, token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
             }
             finally
@@ -203,25 +210,27 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
     {
         // Only the first URL is ours to shape. Twitch's reconnect URL has to be used exactly as sent.
         EventSubSocket current = await OpenAsync(WithKeepalive(url), token).ConfigureAwait(false);
-        bool subscribed = false;
+        bool settled = false;
         try
         {
             while (true)
             {
                 string sessionId = await current.Welcomed.Task.WaitAsync(token).ConfigureAwait(false);
-                // A reconnect session inherits the subscriptions; asking again would double every event.
-                if (!subscribed)
-                {
-                    await SubscribeAsync(broadcasterId, plan, sessionId, token).ConfigureAwait(false);
-                    subscribed = true;
-                }
+                // Only until every topic has an answer. A reconnect session inherits the subscriptions.
+                if (!settled) settled = await SubscribeAsync(broadcasterId, plan, sessionId, token).ConfigureAwait(false);
 
-                Task ended = await Task.WhenAny(current.Reading, current.Reconnect.Task).ConfigureAwait(false);
+                Task askAgain = Task.Delay(settled ? Timeout.InfiniteTimeSpan : SubscribeRetryInterval, token);
+                Task ended = await Task.WhenAny(current.Reading, current.Reconnect.Task, askAgain).ConfigureAwait(false);
                 if (ended == current.Reading)
                 {
                     // Surfaces whatever ended it, so the caller can back off and try again.
                     await current.Reading.ConfigureAwait(false);
                     return;
+                }
+                if (ended == askAgain)
+                {
+                    token.ThrowIfCancellationRequested();
+                    continue;
                 }
 
                 // Twitch keeps sending on the old socket until the replacement is established, so the
@@ -318,32 +327,51 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
     }
 
     /// <summary>
-    /// Asks for each topic in the plan on its own, so one refusal does not take the others with
-    /// it, and reports the result through <see cref="CoverageChanged"/>.
+    /// Asks for each topic in the plan that is not covered yet on its own, so one refusal does not
+    /// take the others with it, and reports the result through <see cref="CoverageChanged"/>.
+    /// Returns false when Twitch was too busy to answer for some topic, which is then worth asking
+    /// for again on the same session.
     /// </summary>
-    private async Task SubscribeAsync(string broadcasterId, EventSubPlan plan, string sessionId, CancellationToken token)
+    private async Task<bool> SubscribeAsync(string broadcasterId, EventSubPlan plan, string sessionId, CancellationToken token)
     {
-        bool redemptions = false;
-        bool shoutouts = false;
-        bool powerUps = false;
-        bool customPowerUps = false;
-        bool hypeTrain = false;
+        bool redemptions = _covered.Redemptions;
+        bool shoutouts = _covered.Shoutouts;
+        bool powerUps = _covered.PowerUps;
+        bool customPowerUps = _covered.CustomPowerUps;
+        bool hypeTrain = _covered.HypeTrain;
+        bool allAnswered = true;
 
-        if (plan.Redemptions)
+        async Task<bool> TrySubscribeAsync(string type, string version, Dictionary<string, string> condition)
+        {
+            try
+            {
+                await api.CreateEventSubSubscriptionAsync(type, version, condition, sessionId, token).ConfigureAwait(false);
+                return true;
+            }
+            // This session already has the topic, from an earlier round.
+            catch (TwitchApiException ex) when (ex.Status == HttpStatusCode.Conflict) { return true; }
+            catch (TwitchApiException ex) when (ex.Status is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError)
+            {
+                allAnswered = false;
+                return false;
+            }
+            // Expected whenever we are not the broadcaster or not a moderator here. Not an error.
+            catch (TwitchApiException) { return false; }
+        }
+
+        if (plan.Redemptions && !redemptions)
         {
             var condition = new Dictionary<string, string> { ["broadcaster_user_id"] = broadcasterId };
-            redemptions = await TrySubscribeAsync("channel.channel_points_custom_reward_redemption.add", "1",
-                condition, sessionId, token).ConfigureAwait(false);
+            redemptions = await TrySubscribeAsync("channel.channel_points_custom_reward_redemption.add", "1", condition).ConfigureAwait(false);
 
             // Its result does not affect coverage: losing it only costs a pet left standing after a
             // refund made in Twitch's own queue. Twitch takes either redemption scope here too, so
             // it is not gated on the manage scope.
             if (redemptions)
-                await TrySubscribeAsync("channel.channel_points_custom_reward_redemption.update", "1",
-                    condition, sessionId, token).ConfigureAwait(false);
+                await TrySubscribeAsync("channel.channel_points_custom_reward_redemption.update", "1", condition).ConfigureAwait(false);
         }
 
-        if (plan.Shoutouts)
+        if (plan.Shoutouts && !shoutouts)
         {
             var condition = new Dictionary<string, string>
             {
@@ -352,22 +380,21 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
             };
             // Both halves need the same role and scope, so a refusal on the first answers for both.
             // Shoutouts only count as covered when both got through.
-            shoutouts = await TrySubscribeAsync("channel.shoutout.create", "1", condition, sessionId, token).ConfigureAwait(false)
-                && await TrySubscribeAsync("channel.shoutout.receive", "1", condition, sessionId, token).ConfigureAwait(false);
+            shoutouts = await TrySubscribeAsync("channel.shoutout.create", "1", condition).ConfigureAwait(false)
+                && await TrySubscribeAsync("channel.shoutout.receive", "1", condition).ConfigureAwait(false);
         }
 
         if (plan.PowerUps)
         {
             var condition = new Dictionary<string, string> { ["broadcaster_user_id"] = broadcasterId };
-            powerUps = await TrySubscribeAsync("channel.bits.use", "1", condition, sessionId, token).ConfigureAwait(false);
+            powerUps = powerUps || await TrySubscribeAsync("channel.bits.use", "1", condition).ConfigureAwait(false);
 
             // Tracked separately from the power-ups above: this one carries the paid readings, the
             // other the enlarged emotes.
-            customPowerUps = await TrySubscribeAsync("channel.custom_power_up_redemption.add", "1",
-                condition, sessionId, token).ConfigureAwait(false);
+            customPowerUps = customPowerUps || await TrySubscribeAsync("channel.custom_power_up_redemption.add", "1", condition).ConfigureAwait(false);
         }
 
-        if (plan.HypeTrain)
+        if (plan.HypeTrain && !hypeTrain)
         {
             var condition = new Dictionary<string, string> { ["broadcaster_user_id"] = broadcasterId };
             // Version 2, not 1: v1 knows nothing about shared trains or the golden Kappa train.
@@ -375,9 +402,9 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
             // Not chained with &&: the end topic is what takes the strip down, so it must be asked
             // for even when an earlier one failed. A partial set is not cleaned up, because
             // websocket subscriptions go when the session does.
-            bool begin = await TrySubscribeAsync("channel.hype_train.begin", "2", condition, sessionId, token).ConfigureAwait(false);
-            bool progress = await TrySubscribeAsync("channel.hype_train.progress", "2", condition, sessionId, token).ConfigureAwait(false);
-            bool end = await TrySubscribeAsync("channel.hype_train.end", "2", condition, sessionId, token).ConfigureAwait(false);
+            bool begin = await TrySubscribeAsync("channel.hype_train.begin", "2", condition).ConfigureAwait(false);
+            bool progress = await TrySubscribeAsync("channel.hype_train.progress", "2", condition).ConfigureAwait(false);
+            bool end = await TrySubscribeAsync("channel.hype_train.end", "2", condition).ConfigureAwait(false);
             // Only all three add up to a strip that appears, moves and leaves again.
             hypeTrain = begin && progress && end;
         }
@@ -388,25 +415,7 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
         };
         CoverageChanged?.Invoke(_covered);
         StatusChanged?.Invoke(_covered.Any ? "Händelser på" : "Inga extra händelser i den här kanalen");
-    }
-
-    private async Task<bool> TrySubscribeAsync(
-        string type, string version, Dictionary<string, string> condition, string sessionId, CancellationToken token)
-    {
-        try
-        {
-            await api.CreateEventSubSubscriptionAsync(type, version, condition, sessionId, token).ConfigureAwait(false);
-            return true;
-        }
-        catch (TwitchNotPermittedException)
-        {
-            // Expected whenever we are not the broadcaster or not a moderator here. Not an error.
-            return false;
-        }
-        catch (TwitchApiException)
-        {
-            return false;
-        }
+        return allAnswered;
     }
 
     private void Dispatch(string subscriptionType, JsonElement payload)
@@ -573,19 +582,21 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
     }
 
     /// <summary>Reads whole text frames off the socket, reassembling the ones Twitch splits.</summary>
-    private static async IAsyncEnumerable<JsonDocument> ReadFramesAsync(
+    private async IAsyncEnumerable<JsonDocument> ReadFramesAsync(
         ClientWebSocket socket,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
     {
         byte[] buffer = new byte[16 * 1024];
         using var frameBytes = new MemoryStream();
+        using var silence = CancellationTokenSource.CreateLinkedTokenSource(token);
         while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
         {
             frameBytes.SetLength(0);
             WebSocketReceiveResult result;
+            silence.CancelAfter(SilenceLimit);
             do
             {
-                result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+                result = await ReceiveAsync(socket, buffer, silence.Token, token).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close) yield break;
                 frameBytes.Write(buffer, 0, result.Count);
             }
@@ -598,6 +609,17 @@ public sealed class TwitchEventSubClient(TwitchSession session, TwitchApiClient 
             catch (JsonException) { }
             // A frame we cannot parse is worth skipping, never worth ending the connection over.
             if (document is not null) yield return document;
+        }
+    }
+
+    /// <summary>Receives, and reports a socket that stayed silent past <see cref="SilenceLimit"/> as a lost connection.</summary>
+    private static async Task<WebSocketReceiveResult> ReceiveAsync(
+        ClientWebSocket socket, byte[] buffer, CancellationToken silence, CancellationToken token)
+    {
+        try { return await socket.ReceiveAsync(buffer, silence).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new WebSocketException("Twitch slutade svara");
         }
     }
 

@@ -9,12 +9,16 @@ public sealed record DeviceCodePrompt(string DeviceCode, string UserCode, string
 
 public sealed record TwitchTokens(string AccessToken, string RefreshToken, string[] Scopes);
 
-public sealed record TwitchIdentity(string UserId, string Login, string[] Scopes);
+public sealed record TwitchIdentity(string UserId, string Login, string[] Scopes)
+{
+    /// <summary>How long the validated token still works. Zero when Twitch did not say.</summary>
+    public TimeSpan ExpiresIn { get; init; }
+}
 
 public class TwitchAuthException(string message) : Exception(message);
 
 /// <summary>
-/// Twitch could not answer right now (rate limit or an outage) rather than rejecting the login.
+/// Twitch could not answer right now (rate limit, an outage or no network) rather than rejecting the login.
 /// The saved credentials are still good and must survive, so the user is not signed out by a hiccup.
 /// </summary>
 public sealed class TwitchAuthTransientException(string message) : TwitchAuthException(message);
@@ -28,6 +32,8 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
     // Per instance because the app logs in twice: as the streamer with RequiredScopes, and as a
     // chat bot that must not be asked for more than BotScopes.
     private readonly IReadOnlyList<string> _scopes = scopes is { Count: > 0 } ? scopes : RequiredScopes;
+
+    private const string NoAnswer = "Twitch svarar inte just nu. Försök igen om en stund.";
 
     /// <summary>Channel point redemptions, in your own channel only.</summary>
     public const string RedemptionsScope = "channel:read:redemptions";
@@ -125,10 +131,9 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
             ["client_id"] = clientId.Trim(),
             ["scopes"] = string.Join(' ', _scopes)
         });
-        using HttpResponseMessage response = await httpClient.PostAsync("https://id.twitch.tv/oauth2/device", content, cancellationToken).ConfigureAwait(false);
-        JsonElement json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new TwitchAuthException(DescribeError(json, "Twitch nekade inloggningen. Kontrollera att Client ID hör till en app av typen “Public”."));
+        (HttpStatusCode status, JsonElement json) = await PostAsync("device", content, cancellationToken).ConfigureAwait(false);
+        if (status != HttpStatusCode.OK)
+            throw Failure(status, json, "Twitch nekade inloggningen. Kontrollera att Client ID hör till en app av typen “Public”.");
 
         return new DeviceCodePrompt(
             json.GetProperty("device_code").GetString()!,
@@ -138,7 +143,10 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
             Math.Max(1, json.TryGetProperty("interval", out JsonElement interval) ? interval.GetInt32() : 5));
     }
 
-    /// <summary>Polls until the user approves, the code expires, or the caller cancels.</summary>
+    /// <summary>
+    /// Polls until the user approves, the code expires, or the caller cancels. Polls Twitch could not
+    /// answer are skipped over.
+    /// </summary>
     public async Task<TwitchTokens> AwaitApprovalAsync(string clientId, DeviceCodePrompt prompt, CancellationToken cancellationToken = default)
     {
         DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(prompt.ExpiresInSeconds);
@@ -155,17 +163,20 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
                 ["scopes"] = string.Join(' ', _scopes),
                 ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code"
             });
-            using HttpResponseMessage response = await httpClient.PostAsync("https://id.twitch.tv/oauth2/token", content, cancellationToken).ConfigureAwait(false);
-            JsonElement json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
+            HttpStatusCode status;
+            JsonElement json;
+            try { (status, json) = await PostAsync("token", content, cancellationToken).ConfigureAwait(false); }
+            catch (TwitchAuthTransientException) { continue; }
 
-            if (response.IsSuccessStatusCode) return ReadTokens(json);
+            if (status == HttpStatusCode.OK) return ReadTokens(json);
 
             string message = DescribeError(json, string.Empty);
             // "authorization_pending" simply means the user has not finished on twitch.tv yet.
-            if (response.StatusCode == HttpStatusCode.BadRequest && message.Contains("pending", StringComparison.OrdinalIgnoreCase)) continue;
+            if (status == HttpStatusCode.BadRequest && message.Contains("pending", StringComparison.OrdinalIgnoreCase)) continue;
             // Twitch reports this the OAuth way, with an underscore; the spaced form is accepted too.
             if (message.Contains("slow_down", StringComparison.OrdinalIgnoreCase)
                 || message.Contains("slow down", StringComparison.OrdinalIgnoreCase)) { delay += TimeSpan.FromSeconds(2); continue; }
+            if (IsTransient(status)) continue;
             throw new TwitchAuthException(message.Length > 0 ? message : "Inloggningen avbröts av Twitch.");
         }
 
@@ -180,10 +191,9 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
             ["refresh_token"] = refreshToken,
             ["grant_type"] = "refresh_token"
         });
-        using HttpResponseMessage response = await httpClient.PostAsync("https://id.twitch.tv/oauth2/token", content, cancellationToken).ConfigureAwait(false);
-        JsonElement json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw Failure(response.StatusCode, json, "Den sparade inloggningen gick inte att förnya. Logga in igen.");
+        (HttpStatusCode status, JsonElement json) = await PostAsync("token", content, cancellationToken).ConfigureAwait(false);
+        if (status != HttpStatusCode.OK)
+            throw Failure(status, json, "Den sparade inloggningen gick inte att förnya. Logga in igen.");
         return ReadTokens(json);
     }
 
@@ -192,17 +202,19 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://id.twitch.tv/oauth2/validate");
         request.Headers.TryAddWithoutValidation("Authorization", "OAuth " + accessToken);
-        using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        JsonElement json = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw Failure(response.StatusCode, json, "Twitch godkände inte den sparade inloggningen.");
+        (HttpStatusCode status, JsonElement json) = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if (status != HttpStatusCode.OK)
+            throw Failure(status, json, "Twitch godkände inte den sparade inloggningen.");
 
         return new TwitchIdentity(
             json.GetProperty("user_id").GetString()!,
             json.GetProperty("login").GetString()!,
             json.TryGetProperty("scopes", out JsonElement scopes) && scopes.ValueKind == JsonValueKind.Array
                 ? scopes.EnumerateArray().Select(s => s.GetString() ?? string.Empty).ToArray()
-                : []);
+                : [])
+        {
+            ExpiresIn = TimeSpan.FromSeconds(json.TryGetProperty("expires_in", out JsonElement expires) ? expires.GetInt32() : 0)
+        };
     }
 
     public async Task RevokeAsync(string clientId, string accessToken, CancellationToken cancellationToken = default)
@@ -212,23 +224,44 @@ public sealed class TwitchAuth(HttpClient httpClient, IReadOnlyList<string>? sco
             ["client_id"] = clientId.Trim(),
             ["token"] = accessToken
         });
-        try { await httpClient.PostAsync("https://id.twitch.tv/oauth2/revoke", content, cancellationToken).ConfigureAwait(false); }
-        catch (HttpRequestException) { /* Logging out locally must succeed even if Twitch is unreachable. */ }
+        try { await PostAsync("revoke", content, cancellationToken).ConfigureAwait(false); }
+        catch (TwitchAuthTransientException) { /* Logging out locally must succeed even if Twitch is unreachable. */ }
+    }
+
+    private async Task<(HttpStatusCode Status, JsonElement Json)> PostAsync(string endpoint, HttpContent content, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://id.twitch.tv/oauth2/" + endpoint) { Content = content };
+        return await SendAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sends one request and returns whatever Twitch answered. Throws
+    /// <see cref="TwitchAuthTransientException"/> when no answer came: no network, or a timeout.
+    /// </summary>
+    private async Task<(HttpStatusCode Status, JsonElement Json)> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            return (response.StatusCode, await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TwitchAuthTransientException(NoAnswer);
+        }
     }
 
     /// <summary>
     /// Separates "Twitch says no" from "Twitch is busy". Only the former means the stored login is
     /// dead; treating a 429 or a 503 as final would sign the user out over a passing outage.
     /// </summary>
-    private static TwitchAuthException Failure(HttpStatusCode status, JsonElement json, string fallback)
-    {
-        bool transient = status == HttpStatusCode.TooManyRequests
-            || status == HttpStatusCode.RequestTimeout
-            || (int)status >= 500;
-        return transient
-            ? new TwitchAuthTransientException(DescribeError(json, "Twitch svarar inte just nu. Försök igen om en stund."))
+    private static TwitchAuthException Failure(HttpStatusCode status, JsonElement json, string fallback) =>
+        IsTransient(status)
+            ? new TwitchAuthTransientException(DescribeError(json, NoAnswer))
             : new TwitchAuthException(DescribeError(json, fallback));
-    }
+
+    private static bool IsTransient(HttpStatusCode status) =>
+        status is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)status >= 500;
 
     private static TwitchTokens ReadTokens(JsonElement json) => new(
         json.GetProperty("access_token").GetString()!,

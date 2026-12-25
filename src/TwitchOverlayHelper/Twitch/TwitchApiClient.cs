@@ -10,7 +10,11 @@ namespace TwitchOverlayHelper.Twitch;
 
 public sealed record RaidCandidate(string UserId, string Login, string DisplayName, string GameName, int ViewerCount, string ThumbnailUrl);
 
-public class TwitchApiException(string message) : Exception(message);
+public class TwitchApiException(string message, HttpStatusCode? status = null) : Exception(message)
+{
+    /// <summary>What Twitch answered, or null when the call never got that far.</summary>
+    public HttpStatusCode? Status { get; } = status;
+}
 
 /// <summary>
 /// Twitch understood the call and said no: the token lacks the scope, or the user does not hold the
@@ -559,7 +563,7 @@ public sealed class TwitchApiClient(HttpClient httpClient, TwitchSession session
         // unauthorised.
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
             throw new TwitchNotPermittedException(DescribeError(response.StatusCode, body));
-        if (!response.IsSuccessStatusCode) throw new TwitchApiException(DescribeError(response.StatusCode, body));
+        if (!response.IsSuccessStatusCode) throw new TwitchApiException(DescribeError(response.StatusCode, body), response.StatusCode);
 
         if (body.Length == 0) return default;
         try { return JsonDocument.Parse(body).RootElement.Clone(); }

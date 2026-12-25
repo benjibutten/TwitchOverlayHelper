@@ -16,7 +16,7 @@ namespace TwitchOverlayHelper.Bot;
 public sealed class BotAccount : IAsyncDisposable
 {
     private readonly TwitchSession _session;
-    private readonly TwitchChatClient _chat = new();
+    private readonly TwitchChatClient _chat;
 
     // Serialises joining and leaving: both come from UI handlers that do not await them.
     private readonly SemaphoreSlim _applyLock = new(1, 1);
@@ -27,14 +27,16 @@ public sealed class BotAccount : IAsyncDisposable
     private string _channel = string.Empty;
     private bool _disposed;
 
-    public BotAccount(HttpClient httpClient, string? tokenPath = null)
+    public BotAccount(HttpClient httpClient, string? tokenPath = null, TwitchChatClient? chat = null)
     {
+        _chat = chat ?? new TwitchChatClient();
         // Its own file: sharing the streamer's would sign the streamer out when the bot logs in.
         _session = new TwitchSession(
             httpClient,
             new TokenStore(tokenPath ?? ProfilePaths.File("credentials.bot.bin")),
             TwitchAuth.BotScopes);
         _session.StateChanged += () => StateChanged?.Invoke();
+        _chat.StatusChanged += OnChatStatusChanged;
     }
 
     /// <summary>Raised when the login changed – signed in, signed out, or a device flow moved on.</summary>
@@ -86,12 +88,12 @@ public sealed class BotAccount : IAsyncDisposable
             if (_chat.IsRunning) await LeaveAsync().ConfigureAwait(false);
             if (!shouldRun) return;
 
-            // Fetched before connecting: without a token the bot would join anonymously, which looks
-            // connected and can never write.
-            string? token = await _session.TryGetIrcTokenAsync().ConfigureAwait(false);
+            // Fetched before connecting, to find out here whether the login still stands. When Twitch
+            // just cannot answer, the connection gets the token by itself later.
+            await _session.TryGetIrcTokenAsync().ConfigureAwait(false);
             // A disconnect during the token round trip must not be followed by a join.
             if (Volatile.Read(ref _generation) != generation) return;
-            if (token is null)
+            if (!_session.IsLoggedIn)
             {
                 StatusChanged?.Invoke("Boten kunde inte hämta en token från Twitch – logga in igen.");
                 return;
@@ -102,7 +104,6 @@ public sealed class BotAccount : IAsyncDisposable
                 _channel = normalized;
                 await _chat.ConnectAsync(normalized, _session.Login, _session.TryGetIrcTokenAsync, _session.UserId)
                     .ConfigureAwait(false);
-                StatusChanged?.Invoke($"Boten är ansluten som {_session.Login} i #{normalized}.");
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or TwitchAuthException)
             {
@@ -112,6 +113,13 @@ public sealed class BotAccount : IAsyncDisposable
             }
         }
         finally { _applyLock.Release(); }
+    }
+
+    private void OnChatStatusChanged(string status)
+    {
+        // Leaving on purpose is not news: whoever asked for it shows its own status.
+        if (_channel.Length == 0) return;
+        StatusChanged?.Invoke(CanSend ? $"Boten är ansluten som {Login} i #{_channel}." : $"Boten: {status}");
     }
 
     /// <summary>Leaves the channel and cancels any connect that is in flight.</summary>
