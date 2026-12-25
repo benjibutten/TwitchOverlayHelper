@@ -473,6 +473,8 @@ connect();
 
 let last = performance.now();
 function tick(now) {
+  // Asked for first, so a frame that goes wrong costs that frame and not the fight.
+  requestAnimationFrame(tick);
   let dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   const time = now / 1000;
@@ -502,8 +504,9 @@ function tick(now) {
   updateEffects(sim);
   shakeAmount *= Math.pow(0.002, Math.max(dt, 0.016));
 
-  // Cleared rather than painted: what the arena leaves transparent shows the stream.
-  ctx.clearRect(0, 0, W, H);
+  // Cleared rather than painted: what the arena leaves transparent shows the stream. A reset, so a
+  // frame that stopped halfway does not leave its clip or its shake behind.
+  ctx.reset();
   ctx.save();
   ctx.translate(rand(-1, 1) * shakeAmount, rand(-1, 1) * shakeAmount);
   drawArena();
@@ -527,7 +530,5 @@ function tick(now) {
   if (!KEY) drawNotice("Adressen saknar nyckel – kopiera den på nytt under fliken Fajt i appen.");
   else if (!hasSetup) drawNotice("Väntar på appen …");
   else if (!setup.roster.length && !p1.sprite) drawNotice("Inga karaktärer – lägg en mapp under fight\\fighters och klicka Ladda om.");
-
-  requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);

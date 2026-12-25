@@ -144,6 +144,8 @@ class Fighter {
     // outfit swings with its kick instead.
     const own = outfit.special || null;
     this.special = own || def.special || null;
+    // A special being thrown belongs to the character who has just left the corner.
+    if (this.state === "special") this.set("idle");
     this.specialSprite = this.special && this.special.sprite && (own || outfit.code === 1) ? cachedImage(this.special.sprite) : null;
     this.prop = this.special && this.special.prop ? cachedImage(this.special.prop) : null;
   }
@@ -341,11 +343,11 @@ class Fighter {
       // A burst of quick cuts while the blade is in, the last one the big one.
       while (this.hits < 5 && this.t >= windup + this.hits * 0.13) {
         this.hits++;
-        if (close()) specialHit(this, this.foe, this.hits === 5 ? 11 : 5, this.hits === 5);
+        if (close()) specialHit(this, this.special, this.foe, this.hits === 5 ? 11 : 5, this.hits === 5);
       }
     } else if (this.t >= windup && !this.hasHit) {
       this.hasHit = true;
-      if (close()) specialHit(this, this.foe, rand(26, 32), true);
+      if (close()) specialHit(this, this.special, this.foe, rand(26, 32), true);
     }
     if (this.t >= total) {
       this.wait = rand(0.4, 0.9);
@@ -534,9 +536,10 @@ function announceSpecial(f, viaMeter) {
 }
 
 /* A special's blow. The final one of a move is the big one: the burst with the special's name, the
-   hit-stop, the screen flash and a fighter sent flying. The small ones are a saw's cuts. */
-function specialHit(attacker, target, damage, final) {
-  const sp = attacker.special;
+   hit-stop, the screen flash and a fighter sent flying. The small ones are a saw's cuts.
+
+   The special is passed in: one sent across the ring can land after its corner has changed fighter. */
+function specialHit(attacker, sp, target, damage, final) {
   damage *= 1 + Math.max(0, target.hp - attacker.hp) / 150;
   target.hp = Math.max(0, target.hp - Math.round(damage));
   target.flash = 1;
@@ -576,20 +579,20 @@ function specialHit(attacker, target, damage, final) {
    fighter wherever they have got to – then bursts into flames in the special's colour. */
 function throwProp(f) {
   const target = f.foe;
+  const sp = f.special;
   const x0 = f.x + f.facing * 110 * f.size;
   const y0 = stage.ground - 470 * f.size;
   effects.push({
-    kind: "projectile", owner: f, target, img: f.prop, color: f.special.color,
+    kind: "projectile", owner: f, target, img: f.prop, color: sp.color,
     x0, y0, x: x0, y: y0, t: 0, life: 0.75, spin: f.facing * rand(9, 13), angle: 0,
     onEnd() {
-      const sp = f.special;
       for (let i = 0; i < 40; i++) flame(target.x + rand(-110, 110), stage.ground - rand(20, 320) * target.size, sp.color);
       sparks(target.x, stage.ground - 300 * target.size, 0, 30, [sp.color, "#ffffff", "#ffb340"]);
       // A thrower knocked out while the prop was in the air has lost the round; it lands harmlessly.
       if (!target.down && !f.down && phase === "fight") {
         target.burn = 1.8;
         target.burnColor = sp.color;
-        specialHit(f, target, rand(24, 30), true);
+        specialHit(f, sp, target, rand(24, 30), true);
       }
     }
   });
@@ -603,20 +606,20 @@ const CONFUSE_TIME = 3.2;
    swings at nobody, which leaves them wide open. */
 function castConfusion(f) {
   const target = f.foe;
+  const sp = f.special;
   const x0 = f.x + f.facing * 150 * f.size;
   const y0 = stage.ground - 440 * f.size;
   const count = 9;
   for (let i = 0; i < count; i++) {
     effects.push({
-      kind: "qmark", target, color: i % 2 ? f.special.color : "#ffffff",
+      kind: "qmark", target, color: i % 2 ? sp.color : "#ffffff",
       x0, y0, x: x0, y: y0, t: -i * 0.045, life: 0.42, phase: i * 0.7, angle: 0,
       onEnd: i < count - 1 ? null : () => {
-        const sp = f.special;
         for (let j = 0; j < 10; j++)
           popText("?", target.x + rand(-160, 160), stage.ground - rand(220, 520) * target.size, pick([sp.color, "#ffffff"]), rand(44, 80), rand(0.6, 1));
         // A caster knocked out while the spell was on its way has lost the round; it fizzles out.
         if (!target.down && !f.down && phase === "fight") {
-          specialHit(f, target, rand(18, 24), true);
+          specialHit(f, sp, target, rand(18, 24), true);
           if (!target.down) {
             target.confused = CONFUSE_TIME;
             target.confuseColor = sp.color;
@@ -632,19 +635,20 @@ function castConfusion(f) {
    behind rings of sound, and hits the other fighter like a wall. */
 function shout(f) {
   const target = f.foe;
+  const sp = f.special;
   const x0 = f.x + f.facing * 80 * f.size;
   const y0 = stage.ground - 450 * f.size;
-  const color = f.special.color;
+  const color = sp.color;
   shake(18);
   for (let i = 0; i < 6; i++)
     effects.push({ kind: "soundwave", x: x0, y: y0, dir: f.facing, target, color: i % 2 ? color : "#ffffff", t: -i * 0.08, life: 0.5 });
   effects.push({
-    kind: "shout", target, text: `${f.special.name.toUpperCase()}!`, color,
+    kind: "shout", target, text: `${sp.name.toUpperCase()}!`, color,
     x0, y0, x: x0, y: y0, t: 0, life: 0.42,
     onEnd() {
       sparks(target.x, stage.ground - 400 * target.size, f.facing, 24, [color, "#ffffff", "#ffd43b"]);
       // A shouter knocked out while the word was on its way has lost the round; it dies away.
-      if (!target.down && !f.down && phase === "fight") specialHit(f, target, rand(24, 30), true);
+      if (!target.down && !f.down && phase === "fight") specialHit(f, sp, target, rand(24, 30), true);
     }
   });
 }

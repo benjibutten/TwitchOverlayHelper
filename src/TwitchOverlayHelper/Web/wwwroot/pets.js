@@ -879,6 +879,13 @@ setInterval(() => {
   runDuet(a, b);
 }, 3000);
 
+/* OBS stops drawing a source that is not on screen, and the main loop with it. Pets that have gone
+   home meanwhile are taken away here, or they would all wave goodbye at once when the scene comes
+   back. The margin leaves every pet on a visible lawn to the main loop. */
+setInterval(() => {
+  for (const pet of pets.values()) if (Date.now() > pet.expiresAt + 1000) removePet(pet.id, false);
+}, 1000);
+
 addEventListener("resize", () => {
   for (const pet of pets.values()) {
     pet.x = clampX(pet.x);
