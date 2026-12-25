@@ -6,7 +6,7 @@ Adressen pekar på en liten fil på datorn som väntar in appen och sedan öppna
 
 Servern är bunden till `127.0.0.1` och kräver en hemlig nyckel som ligger i filen. Den går inte att nå från nätverket och inte att använda från andra sidor på datorn.
 
-Startar servern inte har ett annat program porten, eller så har Windows reserverat den. Byt port längst ner under **Ändra chattens läsbarhet**. Porten står i alla adresser, så de måste kopieras in i OBS på nytt.
+Startar servern inte har ett annat program porten, eller så har Windows reserverat den. Byt port längst ner under **Ändra chattens läsbarhet** och starta om OBS efteråt. Adresser som börjar med `http` innehåller porten och måste också kopieras in på nytt.
 
 ## Docken
 

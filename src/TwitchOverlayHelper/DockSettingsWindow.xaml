@@ -114,7 +114,7 @@
                 <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="14" Padding="20" Margin="0,16,0,0">
                     <StackPanel>
                         <TextBlock Text="Port" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,4" />
-                        <TextBlock Text="Byt bara om servern inte startar. Porten står i alla adresser till OBS – docken, streamchatten, pets, uppläsningen och väntskärmen – så de måste kopieras in på nytt efter ett byte."
+                        <TextBlock Text="Byt bara om servern inte startar, och starta om OBS efteråt. Adresser i OBS som börjar med http måste också kopieras in på nytt."
                                    TextWrapping="Wrap" Foreground="#8F8B9E" FontSize="12" LineHeight="18" Margin="0,0,0,10" />
                         <DockPanel>
                             <Button x:Name="PortButton" DockPanel.Dock="Right" Content="Byt port" Background="#343B50" Margin="10,0,0,0" Click="ChangePort_Click" />
