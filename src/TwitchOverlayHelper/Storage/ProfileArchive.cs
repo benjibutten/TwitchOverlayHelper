@@ -58,7 +58,7 @@ public static class ProfileArchive
     /// What is not copied: things the app refetches or rewrites by itself. Caches are the bulk of
     /// the folder, and the logs are dated files that another version does not rewrite.
     /// </summary>
-    private static readonly string[] SkippedFolders = ["snapshots", "logs", "ttscache", "namecache"];
+    private static readonly string[] SkippedFolders = ["snapshots", "logs", "ttscache", "namecache", "obs"];
 
     /// <summary>
     /// Ceiling per file. Nothing the app writes comes close; this is here so a spritesheet folder

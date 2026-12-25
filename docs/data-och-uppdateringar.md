@@ -13,6 +13,7 @@ Allt du ställt in ligger i `%LOCALAPPDATA%\TwitchOverlayHelper\`: inställninga
 | `credentials.bin`, `credentials.bot.bin` | Inloggning för dig och boten, krypterad med DPAPI |
 | `speech.bin` | API-nycklar för uppläsning, krypterade med DPAPI |
 | `namecache\` | Ljudklipp för upplästa namn |
+| `obs\` | Startsidorna som OBS öppnar, skrivs om vid varje start |
 | `fight\` | Karaktärer och arenor till väntskärmen |
 | `backups\` | Daterade kopior från varje sparning |
 | `snapshots\` | Zip av hela profilen per version |

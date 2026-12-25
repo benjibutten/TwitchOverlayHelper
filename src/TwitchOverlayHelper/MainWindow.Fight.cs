@@ -401,7 +401,6 @@ public partial class MainWindow
 
     private void OpenFight_Click(object sender, RoutedEventArgs e)
     {
-        if (FightUrlBox.Text.Length == 0) return;
-        OpenInBrowser(FightUrlBox.Text);
+        if (_dockServer.IsRunning) OpenInBrowser(_dockServer.FightUrl);
     }
 }

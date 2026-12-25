@@ -384,7 +384,7 @@
                                             <TextBlock x:Name="DockStatusText" Text="Servern startar …" Foreground="#C8C5D3" TextWrapping="Wrap" />
                                         </DockPanel>
                                     </Border>
-                                    <TextBlock Text="Adressen innehåller en hemlig nyckel och fungerar bara från den här datorn. Dela den inte."
+                                    <TextBlock Text="Adressen fungerar bara på den här datorn, och OBS kan startas före appen. Äldre adresser som börjar med http fungerar också, men blir tomma om OBS startar först."
                                                Style="{StaticResource Hint}" Margin="0,10,0,0" />
                                 </StackPanel>
                             </Border>
@@ -611,7 +611,7 @@
                                             <Button x:Name="CopyFightUrlButton" Content="Kopiera adress" IsEnabled="False" Click="CopyFightUrl_Click" />
                                             <Button x:Name="OpenFightButton" Grid.Column="2" Content="Förhandsgranska" Background="#343B50" IsEnabled="False" Click="OpenFight_Click" />
                                         </Grid>
-                                        <TextBlock Text="Gör källan 1920 × 1080 px. Allt du ändrar här syns direkt i OBS – adressen behöver aldrig bytas. Den innehåller en hemlig nyckel, så dela den inte."
+                                        <TextBlock Text="Gör källan 1920 × 1080 px. Allt du ändrar här syns direkt i OBS – adressen behöver aldrig bytas."
                                                    Style="{StaticResource Hint}" Margin="0,10,0,0" />
                                     </StackPanel>
                                 </Border>

@@ -2,7 +2,9 @@
 
 Appen kör en lokal webbserver med två chattsidor: en dock som du själv läser i, och en genomskinlig sida som tittarna ser på sändningen. Båda adresserna finns att kopiera under fliken **OBS-dock**.
 
-Serverns adress innehåller en hemlig nyckel och är bunden till `127.0.0.1`. Den går inte att nå från nätverket och inte att använda från andra sidor på datorn.
+Adressen pekar på en liten fil på datorn som väntar in appen och sedan öppnar rätt sida, så det spelar ingen roll om OBS eller appen startar först. Adresser som börjar med `http` fungerar också, men de blir tomma om OBS startar före appen. Byt dem mot de nya om det händer dig.
+
+Servern är bunden till `127.0.0.1` och kräver en hemlig nyckel som ligger i filen. Den går inte att nå från nätverket och inte att använda från andra sidor på datorn.
 
 ## Docken
 

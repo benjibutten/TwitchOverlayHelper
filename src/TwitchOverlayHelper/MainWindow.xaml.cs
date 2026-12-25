@@ -539,18 +539,18 @@ public partial class MainWindow : Window
         }
 
         bool started = await _dockServer.StartAsync();
-        DockUrlBox.Text = started ? _dockServer.DockUrl : string.Empty;
+        DockUrlBox.Text = started ? ObsStartPage.Write("docka", _dockServer.DockUrl) : string.Empty;
         CopyDockUrlButton.IsEnabled = started;
         OpenDockButton.IsEnabled = started;
-        PetsUrlBox.Text = started ? _dockServer.PetsUrl : string.Empty;
+        PetsUrlBox.Text = started ? ObsStartPage.Write("pets", _dockServer.PetsUrl) : string.Empty;
         CopyPetsUrlButton.IsEnabled = started;
         OpenPetsButton.IsEnabled = started;
-        StreamUrlBox.Text = started ? _dockServer.StreamUrl : string.Empty;
+        StreamUrlBox.Text = started ? ObsStartPage.Write("streamchatt", _dockServer.StreamUrl) : string.Empty;
         CopyStreamUrlButton.IsEnabled = started;
         OpenStreamButton.IsEnabled = started;
-        TtsUrlBox.Text = started ? _dockServer.TtsUrl : string.Empty;
+        TtsUrlBox.Text = started ? ObsStartPage.Write("upplasning", _dockServer.TtsUrl) : string.Empty;
         CopyTtsUrlButton.IsEnabled = started;
-        FightUrlBox.Text = started ? _dockServer.FightUrl : string.Empty;
+        FightUrlBox.Text = started ? ObsStartPage.Write("fajt", _dockServer.FightUrl) : string.Empty;
         CopyFightUrlButton.IsEnabled = started;
         OpenFightButton.IsEnabled = started;
         SetDockStatus(started ? "Servern kör – klistra in adressen i OBS." : _dockServer.LastError ?? "Servern kunde inte starta.", started ? "live" : "error");
@@ -584,10 +584,10 @@ public partial class MainWindow : Window
 
     private void OpenDock_Click(object sender, RoutedEventArgs e)
     {
-        if (DockUrlBox.Text.Length == 0) return;
+        if (!_dockServer.IsRunning) return;
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(DockUrlBox.Text) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_dockServer.DockUrl) { UseShellExecute = true });
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -604,8 +604,7 @@ public partial class MainWindow : Window
 
     private void OpenPets_Click(object sender, RoutedEventArgs e)
     {
-        if (PetsUrlBox.Text.Length == 0) return;
-        OpenInBrowser(PetsUrlBox.Text);
+        if (_dockServer.IsRunning) OpenInBrowser(_dockServer.PetsUrl);
     }
 
     private void CopyStreamUrl_Click(object sender, RoutedEventArgs e)
@@ -617,8 +616,7 @@ public partial class MainWindow : Window
 
     private void OpenStream_Click(object sender, RoutedEventArgs e)
     {
-        if (StreamUrlBox.Text.Length == 0) return;
-        OpenInBrowser(StreamUrlBox.Text);
+        if (_dockServer.IsRunning) OpenInBrowser(_dockServer.StreamUrl);
     }
 
     private void PetSetting_Changed(object sender, RoutedEventArgs e)
