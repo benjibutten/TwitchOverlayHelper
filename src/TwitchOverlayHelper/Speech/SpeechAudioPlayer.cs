@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Threading;
+using TwitchOverlayHelper.Diagnostics;
 
 namespace TwitchOverlayHelper.Speech;
 
@@ -12,21 +13,40 @@ namespace TwitchOverlayHelper.Speech;
 /// <para>Names and paid readings each have their own <see cref="MediaPlayer"/>, so a click on a
 /// speaker button cannot cut a reading off mid-word; the two may overlap.</para>
 /// </summary>
-public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
+public sealed class SpeechAudioPlayer(Dispatcher dispatcher, TimeSpan? playbackLimit = null)
 {
+    /// <summary>
+    /// The longest a message is waited for, so a player that never reports back cannot hold the queue
+    /// forever. The same limit as the OBS route.
+    /// </summary>
+    private readonly TimeSpan _playbackLimit = playbackLimit ?? TimeSpan.FromMinutes(5);
+
     private MediaPlayer? _namePlayer;
     private MediaPlayer? _messagePlayer;
 
-    /// <summary>Starts a name clip and completes once playback has started, not when it ends.</summary>
+    /// <summary>
+    /// Starts a name clip and completes once playback has been asked for, not when it ends. A clip
+    /// Windows turns out not to be able to play only leaves a line in the log.
+    /// </summary>
     public Task PlayAsync(string filePath, double volume) =>
-        dispatcher.InvokeAsync(() => Play(ref _namePlayer, filePath, volume)).Task;
+        dispatcher.InvokeAsync(() =>
+        {
+            if (_namePlayer is null)
+            {
+                _namePlayer = new MediaPlayer();
+                _namePlayer.MediaFailed += (_, e) => AppLog.Warn("Uppläsning av namn: " + CannotPlay(e.ErrorException).Message);
+            }
+            Play(_namePlayer, filePath, volume);
+        }).Task;
 
     /// <summary>
     /// Plays a message and completes when it has finished. Cancelling stops playback where it is.
+    /// Throws <see cref="SpeechException"/> when the clip cannot be played, or never ends.
     /// </summary>
     public async Task PlayToEndAsync(string filePath, double volume, CancellationToken cancellationToken)
     {
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         await dispatcher.InvokeAsync(() =>
         {
@@ -35,13 +55,14 @@ public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
             // Named so they can be taken off again: this player is reused for every reading, and
             // handlers left behind would have the previous clip's ending complete this one.
             void OnEnded(object? sender, EventArgs e) => Done();
-            void OnFailed(object? sender, ExceptionEventArgs e) => Done();
+            void OnFailed(object? sender, ExceptionEventArgs e) => Done(CannotPlay(e.ErrorException));
 
-            void Done()
+            void Done(SpeechException? failure = null)
             {
                 player.MediaEnded -= OnEnded;
                 player.MediaFailed -= OnFailed;
-                finished.TrySetResult();
+                if (failure is null) finished.TrySetResult();
+                else finished.TrySetException(failure);
             }
 
             player.MediaEnded += OnEnded;
@@ -49,7 +70,7 @@ public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
 
             try
             {
-                Play(ref _messagePlayer, filePath, volume);
+                Play(player, filePath, volume);
             }
             catch
             {
@@ -59,7 +80,7 @@ public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
 
             // Registered inside the dispatcher call so the stop lands on the player that is playing,
             // and disposed by the continuation below once the clip is over either way.
-            CancellationTokenRegistration stop = cancellationToken.Register(() =>
+            CancellationTokenRegistration stop = stopping.Token.Register(() =>
                 dispatcher.InvokeAsync(() =>
                 {
                     try { player.Stop(); } catch (InvalidOperationException) { }
@@ -68,7 +89,11 @@ public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
             finished.Task.ContinueWith(_ => stop.Dispose(), TaskScheduler.Default);
         }).Task.ConfigureAwait(false);
 
+        stopping.CancelAfter(_playbackLimit);
         await finished.Task.ConfigureAwait(false);
+
+        if (stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            throw new SpeechException("Uppspelningen på den här datorn blev aldrig klar.");
     }
 
     public void Close() => dispatcher.Invoke(() =>
@@ -79,20 +104,22 @@ public sealed class SpeechAudioPlayer(Dispatcher dispatcher)
         _messagePlayer = null;
     });
 
-    private static void Play(ref MediaPlayer? slot, string filePath, double volume)
+    /// <summary>MediaPlayer belongs to the thread that created it, so this has to run on the dispatcher.</summary>
+    private static void Play(MediaPlayer player, string filePath, double volume)
     {
         try
         {
-            // MediaPlayer belongs to the thread that created it, which is why playback is marshalled here.
-            slot ??= new MediaPlayer();
-            slot.Volume = Math.Clamp(volume, 0, 1);
-            slot.Open(new Uri(filePath));
-            slot.Play();
+            player.Volume = Math.Clamp(volume, 0, 1);
+            player.Open(new Uri(filePath));
+            player.Play();
         }
         catch (Exception ex) when (ex is InvalidOperationException or FileNotFoundException or NotSupportedException
-                                      or System.Runtime.InteropServices.COMException)
+                                      or InvalidWmpVersionException or System.Runtime.InteropServices.COMException)
         {
-            throw new SpeechException("Ljudet kunde inte spelas upp på den här datorn: " + ex.Message);
+            throw CannotPlay(ex);
         }
     }
+
+    private static SpeechException CannotPlay(Exception reason) =>
+        new("Ljudet kunde inte spelas upp på den här datorn: " + reason.Message);
 }
