@@ -196,7 +196,8 @@ public partial class OverlayWindow : Window
 
     /// <summary>
     /// Takes the lines a moderator's action reached off the overlay – a deleted message, everything
-    /// from a user who was timed out or banned, or the whole room when the chat was cleared.
+    /// from a user who was timed out or banned, or the whole room when the chat was cleared – and the
+    /// quotes of them in other people's replies.
     ///
     /// <para>Removed rather than struck through the way the dock marks them: over the game, a line
     /// with a line through it is the same words still on screen.</para>
@@ -207,7 +208,11 @@ public partial class OverlayWindow : Window
         {
             if (MessagePanel.Children[i] is not Border card) continue;
             if (card.Tag is not ChatTimelineItem { Message: { } message }) continue;
-            if (moderation.Affects(message)) MessagePanel.Children.RemoveAt(i);
+            bool quotesRemoved = message.Reply is { } quoted && moderation.Affects(quoted);
+            if (!moderation.Affects(message) && !quotesRemoved) continue;
+
+            MessagePanel.Children.RemoveAt(i);
+            if (!moderation.Affects(message)) MessagePanel.Children.Insert(i, CreateMessageCard(message with { Reply = null }));
         }
     }
 
