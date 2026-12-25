@@ -1,3 +1,4 @@
+using AwesomeAssertions;
 using TwitchOverlayHelper.Overlay;
 
 namespace TwitchOverlayHelper.Tests;
@@ -17,6 +18,20 @@ public sealed class UnicodeEmojiTests
 
         Assert.Equal(emoji, text);
         Assert.Equal(expectedCode, imageCode);
+    }
+
+    // Twemoji's file names, as they are on the CDN: a name that is off by a variation selector is a
+    // 404, and the emoji is a gap in the message.
+    [Theory]
+    [InlineData("\U0001F937\u200D\u2642\uFE0F", "1f937-200d-2642-fe0f")]
+    [InlineData("\U0001F926\U0001F3FD\u200D\u2640\uFE0F", "1f926-1f3fd-200d-2640-fe0f")]
+    [InlineData("\u2764\uFE0F\u200D\U0001F525", "2764-fe0f-200d-1f525")]
+    [InlineData("\U0001F3F3\uFE0F\u200D\U0001F308", "1f3f3-fe0f-200d-1f308")]
+    [InlineData("\u2764\uFE0F", "2764")]
+    [InlineData("1\uFE0F\u20E3", "31-20e3")]
+    public void Split_ShouldKeepTheVariationSelector_WhenTheSequenceIsJoined(string emoji, string expectedCode)
+    {
+        UnicodeEmoji.Split(emoji).Should().Equal((emoji, expectedCode));
     }
 
     [Fact]

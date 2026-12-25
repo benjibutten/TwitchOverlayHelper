@@ -44,8 +44,11 @@ internal static class UnicodeEmoji
             return false;
         }
 
+        // Twemoji's file names leave the variation selector out, except in sequences held together by
+        // zero-width joiners.
+        bool joined = runes.Any(rune => rune.Value == 0x200D);
         imageCode = string.Join('-', runes
-            .Where(rune => rune.Value != 0xFE0F)
+            .Where(rune => joined || rune.Value != 0xFE0F)
             .Select(rune => rune.Value.ToString("x", CultureInfo.InvariantCulture)));
         return imageCode.Length > 0;
     }
