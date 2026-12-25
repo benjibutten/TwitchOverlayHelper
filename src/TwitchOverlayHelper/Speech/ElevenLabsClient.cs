@@ -33,15 +33,27 @@ public sealed class ElevenLabsClient(HttpClient httpClient)
         return audio;
     }
 
-    /// <summary>The voices on the account, so the settings window can offer names instead of ids.</summary>
+    /// <summary>
+    /// The voices on the account, so the settings window can offer names instead of ids. Throws
+    /// <see cref="SpeechException"/> when ElevenLabs refuses or does not answer in time.
+    /// </summary>
     public async Task<IReadOnlyList<VoiceOption>> GetVoicesAsync(string apiKey, CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/voices");
         request.Headers.Add("xi-api-key", apiKey);
 
-        using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        string payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) throw new SpeechException(DescribeError(response.StatusCode, payload));
+        string payload;
+        try
+        {
+            using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            payload = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) throw new SpeechException(DescribeError(response.StatusCode, payload));
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // How HttpClient reports its own timeout.
+            throw new SpeechException("ElevenLabs svarade inte i tid – försök igen.");
+        }
 
         var voices = new List<VoiceOption>();
         try

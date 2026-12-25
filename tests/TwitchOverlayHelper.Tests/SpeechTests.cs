@@ -306,4 +306,15 @@ public sealed class NameSpeechServiceTests
         first.Warning.Should().NotBeNull();
         handler.DeepSeekCalls.Should().Be(2);
     }
+
+    [Fact]
+    public async Task GetVoicesAsync_ShouldExplainItself_WhenElevenLabsDoesNotAnswerInTime()
+    {
+        using var client = new HttpClient(new HangingHandler()) { Timeout = TimeSpan.FromMilliseconds(100) };
+        var sut = new ElevenLabsClient(client);
+
+        Func<Task> act = () => sut.GetVoicesAsync("eleven-key");
+
+        await act.Should().ThrowAsync<SpeechException>().WithMessage("ElevenLabs svarade inte i tid*");
+    }
 }

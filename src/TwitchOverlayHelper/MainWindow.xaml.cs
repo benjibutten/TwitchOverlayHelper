@@ -1018,10 +1018,10 @@ public partial class MainWindow : Window
             OpenInBrowser(prompt.VerificationUri);
             _hub.PublishAuth(_chatClient.CanSend);
         }
-        catch (Exception ex) when (ex is TwitchAuthException or System.Net.Http.HttpRequestException)
+        catch (Exception ex) when (ex is TwitchAuthException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {
             DeviceCodeCard.Visibility = Visibility.Collapsed;
-            LoginStatusText.Text = ex.Message;
+            LoginStatusText.Text = DescribeTwitchFailure(ex);
         }
         finally { UpdateLoginButtonState(); }
     }
@@ -1233,10 +1233,10 @@ public partial class MainWindow : Window
             BotStatusText.Text = "Väntar på att koden godkänns i webbläsaren …";
             OpenInBrowser(prompt.VerificationUri);
         }
-        catch (Exception ex) when (ex is TwitchAuthException or System.Net.Http.HttpRequestException)
+        catch (Exception ex) when (ex is TwitchAuthException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {
             BotDeviceCard.Visibility = Visibility.Collapsed;
-            BotStatusText.Text = ex.Message;
+            BotStatusText.Text = DescribeTwitchFailure(ex);
         }
         finally { BotLoginButton.IsEnabled = true; }
     }
@@ -2702,12 +2702,19 @@ public partial class MainWindow : Window
                 ? $"{powerUps.Count} Power-ups hämtade. Välj den som ska läsa upp meddelanden."
                 : "Kanalen har inga custom Power-ups – skapa en i Twitchs Creator Dashboard först.";
         }
-        catch (Exception ex) when (ex is TwitchApiException or TwitchAuthException or System.Net.Http.HttpRequestException)
+        catch (Exception ex) when (ex is TwitchApiException or TwitchAuthException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {
-            TtsStatusText.Text = $"Kunde inte hämta Power-ups: {ex.Message}";
+            TtsStatusText.Text = $"Kunde inte hämta Power-ups: {DescribeTwitchFailure(ex)}";
         }
         finally { TtsFetchPowerUpsButton.IsEnabled = true; }
     }
+
+    /// <summary>
+    /// The reason a call to Twitch failed, worded for a status line. A timeout reaches us as a
+    /// <see cref="TaskCanceledException"/> whose own message is about HttpClient.
+    /// </summary>
+    private static string DescribeTwitchFailure(Exception ex) =>
+        ex is TaskCanceledException ? "Twitch svarade inte i tid." : ex.Message;
 
     private void TtsPowerUp_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -2768,9 +2775,9 @@ public partial class MainWindow : Window
             SaveSettingsNow();
             TtsStatusText.Text = $"“{created.Title}” skapad. Sätt bilden i Twitchs dashboard – den går inte att ladda upp via API:t.";
         }
-        catch (Exception ex) when (ex is TwitchApiException or TwitchAuthException or System.Net.Http.HttpRequestException)
+        catch (Exception ex) when (ex is TwitchApiException or TwitchAuthException or System.Net.Http.HttpRequestException or TaskCanceledException)
         {
-            TtsStatusText.Text = $"Kunde inte skapa belöningen: {ex.Message} Har du redan en belöning med samma namn?";
+            TtsStatusText.Text = $"Kunde inte skapa belöningen: {DescribeTwitchFailure(ex)} Har du redan en belöning med samma namn?";
             AppLog.Warn($"Uppläsning: kunde inte skapa belöning “{title}”: {ex.Message}");
         }
         finally { TtsCreateRewardButton.IsEnabled = true; }
