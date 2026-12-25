@@ -376,6 +376,7 @@ public partial class MainWindow : Window
         ApplySpeechConfiguration();
         RestoreChatHistory();
         _ = StartDockServerAsync();
+        if (_settings.Channel.Length > 0) _ = ConnectAsync();
         // Held until the window is up, so the warning dialog has an owner to sit on top of.
         Loaded += (_, _) => ReportProfileState();
         Closing += MainWindow_Closing;
@@ -2321,7 +2322,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ConnectButton_Click(object sender, RoutedEventArgs e)
+    private async void ConnectButton_Click(object sender, RoutedEventArgs e) => await ConnectAsync();
+
+    /// <summary>Joins the channel in the channel box, and points everything that belongs to a channel at it.</summary>
+    private async Task ConnectAsync()
     {
         string channel = TwitchChatClient.NormalizeChannel(ChannelBox.Text);
         if (channel.Length == 0)
@@ -3080,10 +3084,8 @@ public partial class MainWindow : Window
         if (_profileNotice is not { Length: > 0 } notice) return;
         _profileNotice = null;
 
-        if (_profileNoticeIsLoss)
-            MessageBox.Show(this, notice, "Twitch Overlay Helper – inställningar", MessageBoxButton.OK, MessageBoxImage.Warning);
-        else
-            SetStatus(notice, true);
+        MessageBox.Show(this, notice, "Twitch Overlay Helper – inställningar", MessageBoxButton.OK,
+            _profileNoticeIsLoss ? MessageBoxImage.Warning : MessageBoxImage.Information);
     }
 
     private void SaveSettingsNow()
@@ -3118,6 +3120,14 @@ public partial class MainWindow : Window
     }
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
+    {
+        try { await CloseDownAsync(); }
+        catch (Exception ex) { AppLog.Error("Fel när appen stängdes.", ex); }
+        // Whatever failed above, a process without a window must not stay behind.
+        finally { Application.Current.Shutdown(); }
+    }
+
+    private async Task CloseDownAsync()
     {
         _closing = true;
         _trayIcon.Visible = false;
@@ -3164,7 +3174,6 @@ public partial class MainWindow : Window
         _speechHttpClient.Dispose();
         _trayIcon.ContextMenuStrip?.Dispose();
         _trayIcon.Dispose();
-        Application.Current.Shutdown();
     }
 
     private static string? SelectedText(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Content?.ToString();

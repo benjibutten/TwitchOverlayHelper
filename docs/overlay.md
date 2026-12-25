@@ -9,7 +9,7 @@ En transparent chattruta som ligger överst på skärmen utan att ta fokus. Anv�
 - Twitch-emotes visas som bilder, även animerade, med statisk bild som reserv. Det fungerar anonymt.
 - Unicode-emojis visas i färg med [Twemoji](https://github.com/jdecked/twemoji) (CC-BY 4.0), eftersom WPF annars ritar dem i svartvitt.
 - Markörer för broadcaster, moderator, VIP och subscriber. Med Client ID och inloggning används Twitchs egna badge-bilder.
-- Appen återansluter av sig själv och stannar med ett tydligt besked om inloggningen nekas.
+- Appen ansluter till den senaste kanalen när den startar, återansluter av sig själv och stannar med ett tydligt besked om inloggningen nekas.
 
 ## Kantljus
 

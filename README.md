@@ -19,7 +19,7 @@ En Windows-app som läser Twitch-chatten och visar den där du behöver den: som
 ## Kom igång
 
 1. Hämta zip-filen från [senaste släppet](https://github.com/benjibutten/TwitchOverlayHelper/releases/latest), packa upp den i en mapp och starta `TwitchOverlayHelper.exe`.
-2. Skriv kanalnamnet eller klistra in en Twitch-länk och välj **Anslut**. Det fungerar utan inloggning.
+2. Skriv kanalnamnet eller klistra in en Twitch-länk och välj **Anslut**. Det fungerar utan inloggning. Nästa gång ansluter appen själv när den startar.
 3. Välj **Redigera overlay**, placera rutan och välj **Lås overlay** så att klick går igenom till spelet.
 4. För OBS: kopiera adresserna under fliken **OBS-dock**. Docken läggs in under **Vy → Dockor → Anpassade webbläsardockor**, streamchatten som **Browser Source**.
 
@@ -57,7 +57,7 @@ dotnet test
 
 Appen är skriven i WPF och pratar med Twitch via IRC över WebSocket, Helix och EventSub. En inbäddad Kestrel-server på `127.0.0.1` serverar docken och de andra OBS-sidorna från inbäddade resurser, eftersom appen publiceras som en enda fil. Overlay-fönstret använder `WS_EX_TRANSPARENT`, `WS_EX_NOACTIVATE` och `WS_EX_TOOLWINDOW` och återställer topmost med jämna mellanrum.
 
-Pushar till `main` som ändrar `src/**` bygger och publicerar ett nytt släpp via `.github/workflows/release.yml`.
+Pushar till `main` som ändrar `src/**` testar, bygger och publicerar ett nytt släpp via `.github/workflows/release.yml`.
 
 ## Stöd och tack
 

@@ -78,6 +78,21 @@ public partial class App : Application
 
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try { ShowMainWindow(startMinimized); }
+        catch (Exception ex)
+        {
+            // Without a window the process would stay behind unseen, holding the single-instance
+            // mutex and turning away every new start.
+            AppLog.Error("Appen kunde inte starta.", ex);
+            MessageBox.Show(
+                $"Twitch Overlay Helper kunde inte starta.\n\n{ex.Message}\n\nMer finns i loggen:\n{AppLog.Folder}",
+                "Twitch Overlay Helper", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
+    }
+
+    private void ShowMainWindow(bool startMinimized)
+    {
         MainWindow = new MainWindow();
 
         if (startMinimized && MainWindow is MainWindow mainWindow)
