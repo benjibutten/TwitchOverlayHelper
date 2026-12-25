@@ -8,6 +8,14 @@ internal static class TestProfile
 {
     // A module initializer because AppLog reads the folder once, the first time anything is logged.
     [ModuleInitializer]
-    internal static void Redirect() =>
-        ProfilePaths.Root = Directory.CreateTempSubdirectory("TwitchOverlayHelper.Tests-").FullName;
+    internal static void Redirect()
+    {
+        string folder = Directory.CreateTempSubdirectory("TwitchOverlayHelper.Tests-").FullName;
+        ProfilePaths.Root = folder;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try { Directory.Delete(folder, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        };
+    }
 }
