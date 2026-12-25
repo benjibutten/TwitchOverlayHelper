@@ -82,6 +82,7 @@ public sealed class BotSender : IAsyncDisposable
     // Identifies the pump _pump refers to, so a finishing pump's finally cannot clear the field after
     // Enqueue has started a successor, which would leave two pumps on the same queue.
     private int _pumpGeneration;
+    private volatile string? _writing;
     private bool _disposed;
 
     public BotSender(Func<string, CancellationToken, Task> send, Func<int> allowedPerWindow)
@@ -100,12 +101,20 @@ public sealed class BotSender : IAsyncDisposable
     public event Action<string>? Failed;
 
     /// <summary>
+    /// Whether a chat message with this text is the line being written right now. The chat
+    /// connection raises its echo of a line before the send returns.
+    /// </summary>
+    public bool IsWriting(string text) =>
+        // Part of the line rather than all of it: the connection cuts a long one and takes "/me" off.
+        text.Length > 0 && _writing?.Contains(text, StringComparison.Ordinal) == true;
+
+    /// <summary>
     /// Puts a line in the queue and returns at once. A line longer than Twitch accepts is truncated;
     /// one that is already waiting, or that arrives when the queue is full, is dropped.
     /// </summary>
     public void Enqueue(string text)
     {
-        string line = text.Trim();
+        string line = text.ReplaceLineEndings(" ").Trim();
         if (line.Length == 0 || _disposed) return;
         if (line.Length > MaxLength) line = line[..(MaxLength - 1)] + "…";
 
@@ -181,6 +190,7 @@ public sealed class BotSender : IAsyncDisposable
 
                 try
                 {
+                    _writing = line;
                     await _send(line, _lifetime.Token).ConfigureAwait(false);
                     SentCount++;
                     // Recorded only after a successful send: a line Twitch never received is not one
@@ -197,6 +207,7 @@ public sealed class BotSender : IAsyncDisposable
                     AppLog.Warn($"Bot: kunde inte skriva i chatten: {ex.Message}");
                     Failed?.Invoke(ex.Message);
                 }
+                finally { _writing = null; }
             }
         }
         catch (OperationCanceledException) { }

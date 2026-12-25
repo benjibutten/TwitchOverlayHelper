@@ -21,6 +21,7 @@ public static class BotTemplate
         ["pet-overlayen försvann"] = "{pets} slutade synas på skärmen",
         ["pet-overlayen var inte igång"] = "{pets} syntes inte på skärmen",
         ["pets är avstängda i appen"] = "{pets} är avstängda just nu",
+        ["pets stängdes av"] = "{pets} stängdes av",
         ["det var fullt på gräsmattan"] = "det var fullt på gräsmattan",
         ["appen var inte igång"] = "appen var inte igång",
         ["återbetalad i Twitch"] = "återbetald i Twitch",

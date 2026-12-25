@@ -65,27 +65,32 @@ public sealed class BotFlowRow : INotifyPropertyChanged
         private set { _preview = value; Raise(); }
     }
 
-    /// <summary>Writes this row into the settings and works out what it would say.</summary>
+    private BotMessageRule Shipped => BotSettings.Defaults.First(rule => rule.Flow == Flow);
+
+    /// <summary>
+    /// Writes this row into the settings and works out what it would say. An emptied box says the
+    /// shipped wording; the row's switch is what silences it.
+    /// </summary>
     public void Apply(BotMessageRule rule, BotSettings settings)
     {
         rule.Enabled = _enabled;
         rule.Template = _template;
         if (int.TryParse(_cooldown, out int seconds)) rule.CooldownSeconds = seconds;
+        rule.Normalize(Shipped);
         Refresh(settings);
     }
 
     public void Refresh(BotSettings settings)
     {
-        string rendered = BotTemplate.Render(_template, settings, BotTemplate.SampleFor(Flow, settings));
-        Preview = rendered.Length > 0 ? "→ " + rendered : "→ (inget skrivs)";
+        string template = string.IsNullOrWhiteSpace(_template) ? Shipped.Template : _template;
+        Preview = "→ " + BotTemplate.Render(template, settings, BotTemplate.SampleFor(Flow, settings));
     }
 
     /// <summary>Puts the shipped wording back without touching whether the row is on.</summary>
     public void ResetTemplate(BotSettings settings)
     {
-        BotMessageRule shipped = BotSettings.Defaults.First(rule => rule.Flow == Flow);
-        Template = shipped.Template;
-        Cooldown = shipped.CooldownSeconds.ToString();
+        Template = Shipped.Template;
+        Cooldown = Shipped.CooldownSeconds.ToString();
         Refresh(settings);
     }
 
@@ -96,8 +101,8 @@ public sealed class BotFlowRow : INotifyPropertyChanged
 }
 
 /// <summary>
-/// One row of the custom command table. A view of a <see cref="BotCommand"/>, so a half-typed
-/// cooldown stays a string in its box and never reaches the settings.
+/// One row of the custom command table. A view of a <see cref="BotCommand"/>, so what is half typed
+/// stays in its box and only its cleaned form reaches the settings.
 /// </summary>
 public sealed class BotCommandRow : INotifyPropertyChanged
 {
@@ -150,16 +155,18 @@ public sealed class BotCommandRow : INotifyPropertyChanged
         set { _moderatorsOnly = value; Raise(); }
     }
 
-    /// <summary>Writes the row into the settings. The command word is stored as typed.</summary>
+    /// <summary>
+    /// Writes the row into the settings, cleaned the way chat has to write it. The boxes keep what
+    /// was typed.
+    /// </summary>
     public void Apply()
     {
-        // Cleaned only by Normalize: rewriting the word under the cursor would make "!disc"
-        // impossible to type on the way to "!discord".
         Source.Command = _command;
         Source.Response = _response;
         Source.Enabled = _enabled;
         Source.ModeratorsOnly = _moderatorsOnly;
         if (int.TryParse(_cooldown, out int seconds)) Source.CooldownSeconds = seconds;
+        Source.Normalize();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -315,8 +322,8 @@ public partial class BotSettingsWindow : Window
         // Two rows answering the same word means only the first ever fires while the second looks
         // like it works, so the duplicate is named in the status line.
         var duplicates = _commands
-            .Select(row => EdgeAlertSettings.CleanCommand(row.Command))
-            .Where(command => command.Length > 1)
+            .Select(row => row.Source.Command)
+            .Where(command => command.Length > 0)
             .GroupBy(command => command, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1)
             .Select(group => group.Key)
@@ -400,12 +407,8 @@ public partial class BotSettingsWindow : Window
             return;
         }
 
-        string line = BotTemplate.Render(first.Template, _settings.Bot, BotTemplate.SampleFor(first.Flow, _settings.Bot));
-        if (line.Length == 0)
-        {
-            StatusText.Text = "Den raden är tom.";
-            return;
-        }
+        string line = BotTemplate.Render(
+            _settings.Bot.Rule(first.Flow).Template, _settings.Bot, BotTemplate.SampleFor(first.Flow, _settings.Bot));
         _sendTest(line);
         StatusText.Text = $"Skickade “{line}” till chatten.";
     }

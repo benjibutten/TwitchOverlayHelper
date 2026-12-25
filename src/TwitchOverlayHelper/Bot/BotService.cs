@@ -71,15 +71,24 @@ public sealed class BotService : IDisposable
     private BotSettings Bot => _settings.Bot;
 
     /// <summary>
-    /// True when the message was written by the bot's own account and the bot is set to ignore its
-    /// own lines.
+    /// True when the bot wrote the message and is set to ignore its own lines. Writing as the
+    /// streamer it shares an account with what the streamer types, which is never the bot's.
     /// </summary>
     public bool IsOwnMessage(ChatMessage message)
     {
         if (!Bot.IsActive || !Bot.IgnoreOwnMessages) return false;
         string login = _context.BotLogin();
-        return login.Length > 0 && string.Equals(message.UserLogin, login, StringComparison.OrdinalIgnoreCase);
+        if (login.Length == 0 || !string.Equals(message.UserLogin, login, StringComparison.OrdinalIgnoreCase)) return false;
+        return Bot.Mode != BotMode.Streamer || _sender.IsWriting(message.Text);
     }
+
+    /// <summary>
+    /// Whether a viewer can pay for something the pet overlay shows and get the points back when it
+    /// is down, which is what the lines about the overlay promise.
+    /// </summary>
+    private bool OverlayRefunds =>
+        _settings.Pets.Enabled
+        && (_settings.Pets.ManagedRewardIds.Count > 0 || _settings.Spin is { Enabled: true, CanRefund: true });
 
     /// <summary>
     /// A verdict reached the viewer's points. A fulfilment is announced at once; a refund is held
@@ -144,7 +153,7 @@ public sealed class BotService : IDisposable
                 return;
             }
         }
-        Say(BotFlow.PetOverlayBack, null);
+        if (OverlayRefunds) Say(BotFlow.PetOverlayBack, null);
     }
 
     /// <summary>A reading was accepted and is waiting for the streamer's yes.</summary>
@@ -334,12 +343,13 @@ public sealed class BotService : IDisposable
     /// Handles what depends on time rather than on an event: a reading nobody has answered yet, a
     /// batch of refunds old enough to be counted, an overlay gone past its grace, expired cooldowns.
     /// </summary>
-    internal void Tick()
+    internal void Tick() => Tick(DateTimeOffset.UtcNow);
+
+    internal void Tick(DateTimeOffset now)
     {
         try
         {
             if (!Bot.IsActive) return;
-            DateTimeOffset now = DateTimeOffset.UtcNow;
             NudgeWaitingReadings(now);
             FlushRefunds(now);
             ReportOverlayDown(now);
@@ -436,6 +446,7 @@ public sealed class BotService : IDisposable
 
     private void ReportOverlayDown(DateTimeOffset now)
     {
+        if (!OverlayRefunds) return;
         lock (_gate)
         {
             if (_overlayReportedDown) return;

@@ -7,7 +7,7 @@ Boten säger i chatten det tittaren behöver veta: varför poängen kom tillbaka
 Väljs under fliken **Bot**:
 
 - **Eget botkonto.** Ett andra Twitch-konto med egen inloggning och egen IRC-anslutning. Token sparas i `credentials.bot.bin`, krypterad med DPAPI. Inloggningen begär bara `chat:read` och `chat:edit` och använder samma Client ID som din egen.
-- **Mitt eget konto.** Går över anslutningen appen redan har. Meddelandena ser ut att komma från dig.
+- **Mitt eget konto.** Går över anslutningen appen redan har. Meddelandena ser ut att komma från dig. Det du skriver själv syns och räknas som vanligt; bara botens rader döljs i overlayen.
 - **Av.** Ingenting skrivs.
 
 Logga in som boten i ett privat webbläsarfönster, annars godkänns koden med ditt eget konto.
@@ -29,6 +29,10 @@ Påslaget från början:
 - tack för raiden
 
 Avstängt från början är subs, hypetåg och en pet som levde klart. Twitch säger redan det mesta av det.
+
+Töms en textruta skriver boten appens egen formulering. Kryssrutan är det som tystar raden.
+
+Raden om att overlayen är nere kommer bara när det finns en pet-belöning eller en lyckosnurr som kan betala tillbaka.
 
 ## Egna kommandon
 
@@ -56,5 +60,6 @@ Under **Ord boten använder** skriver du vad din kanal kallar pets, i tre former
 - **Slår ihop återbetalningar.** Från tre och uppåt på en gång blir det en enda rad, till exempel efter en omstart.
 - **Läcker inga felmeddelanden.** Bara skäl appen känner igen skrivs i chatten. Allt annat får en neutral formulering.
 - **Svarar inte sig själv.** Botens egna rader triggar varken pets, kantljus eller välkomnanden.
+- **Upprepar inte tittarnas text.** Ett namn någon hittat på till `!ge` skrivs inte ut igen.
 - **Lovar ingen återbetalning som inte skett.** En uppläsning annonseras som återbetald bara när poängen gick tillbaka.
 - **Döljs i overlayen.** Botens rader visas i docken men som standard inte i overlayen över spelet.

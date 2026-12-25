@@ -213,10 +213,10 @@ public sealed class BotCommand
 
     public void Normalize()
     {
-        // An empty command stays empty: it is a row not filled in yet, and inventing a trigger for
-        // it would put a command in the channel that nobody chose.
-        string typed = (Command ?? string.Empty).Trim();
-        Command = typed.Length == 0 ? string.Empty : EdgeAlertSettings.CleanCommand(typed);
+        // A row with nothing in it, or only a "!", stays empty: it is not filled in yet, and
+        // CleanCommand would turn it into the mod call.
+        string typed = (Command ?? string.Empty).Trim().Split(' ')[0];
+        Command = typed.TrimStart('!').Length == 0 ? string.Empty : EdgeAlertSettings.CleanCommand(typed);
         Response = (Response ?? string.Empty).Trim();
         if (Response.Length > 400) Response = Response[..400];
         CooldownSeconds = Math.Clamp(CooldownSeconds, 0, 3600);

@@ -1,3 +1,4 @@
+using AwesomeAssertions;
 using TwitchOverlayHelper.Bot;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Pets;
@@ -115,6 +116,12 @@ public sealed class BotTemplateTests
     {
         Assert.Equal("det gick inte den här gången",
             BotTemplate.Reason("ElevenLabs svarade 401: Unauthorized (api key)", "det gick inte den här gången", Settings()));
+    }
+
+    [Fact]
+    public void Reason_ShouldNameTheCause_WhenPetsAreSwitchedOffWithPetsOnTheLawn()
+    {
+        BotTemplate.Reason("pets stängdes av", "det gick inte", Settings()).Should().Be("pets stängdes av");
     }
 
     [Fact]
@@ -760,6 +767,35 @@ public sealed class BotServiceTests
         app.Bot.Tick();
 
         Assert.Empty(await app.Chat.Settle());
+    }
+
+    [Fact]
+    public async Task Tick_ShouldSayTheOverlayIsDown_WhenAPetRewardWouldBePaidBack()
+    {
+        await using var app = new BotHarness();
+        app.Settings.Pets.Rewards = [new PetRewardRule { RewardId = "pet", Managed = true }];
+
+        app.Bot.OnPetOverlayCountChanged(0);
+        app.Bot.Tick(DateTimeOffset.UtcNow.AddMinutes(1));
+        app.Bot.OnPetOverlayCountChanged(1);
+
+        (await app.Chat.WaitFor(2)).Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Tick_ShouldSayNothingAboutTheOverlay_WhenNoPetCanBePaidBack(bool petsOn, bool managedReward)
+    {
+        await using var app = new BotHarness();
+        app.Settings.Pets.Enabled = petsOn;
+        app.Settings.Pets.Rewards = [new PetRewardRule { RewardId = "pet", Managed = managedReward }];
+
+        app.Bot.OnPetOverlayCountChanged(0);
+        app.Bot.Tick(DateTimeOffset.UtcNow.AddMinutes(1));
+        app.Bot.OnPetOverlayCountChanged(1);
+
+        (await app.Chat.Settle()).Should().BeEmpty();
     }
 
     [Fact]
