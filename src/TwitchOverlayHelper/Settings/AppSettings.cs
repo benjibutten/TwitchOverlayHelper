@@ -73,6 +73,9 @@ public sealed class AppSettings
     public uint EditHotkeyVk { get; set; } = 0x79;            // VK_F10
     public string EditHotkeyText { get; set; } = "Ctrl + F10";
 
+    /// <summary>The ports a program may listen on without administrator rights.</summary>
+    internal const int MinServerPort = 1024, MaxServerPort = 65535;
+
     /// <summary>Local chat server for the OBS browser dock.</summary>
     public bool DockServerEnabled { get; set; } = true;
     public int DockServerPort { get; set; } = 4747;
@@ -112,7 +115,7 @@ public sealed class AppSettings
 
     public void Normalize()
     {
-        DockServerPort = DockServerPort is >= 1024 and <= 65535 ? DockServerPort : 4747;
+        DockServerPort = DockServerPort is >= MinServerPort and <= MaxServerPort ? DockServerPort : 4747;
         if (string.IsNullOrWhiteSpace(DockAccessKey)) DockAccessKey = GenerateAccessKey();
         Dock ??= new DockSettings();
         Dock.Normalize();

@@ -559,6 +559,15 @@ public partial class MainWindow : Window
         SetDockStatus(started ? "Servern kör – klistra in adressen i OBS." : _dockServer.LastError ?? "Servern kunde inte starta.", started ? "live" : "error");
     }
 
+    /// <summary>Moves the server to the port in the settings. Returns the status line it ended on.</summary>
+    private async Task<string> RestartDockServerAsync()
+    {
+        SaveSettings();
+        await _dockServer.StopAsync();
+        await StartDockServerAsync();
+        return DockStatusText.Text;
+    }
+
     private void SetDockStatus(string text, string state)
     {
         DockStatusText.Text = text;
@@ -1038,7 +1047,7 @@ public partial class MainWindow : Window
         {
             SaveSettings();
             _hub.PublishSettings();
-        }) { Owner = this };
+        }, RestartDockServerAsync) { Owner = this };
         _dockSettingsWindow.Closed += (_, _) => _dockSettingsWindow = null;
         _dockSettingsWindow.Show();
     }

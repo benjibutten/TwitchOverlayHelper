@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using AwesomeAssertions;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Nicknames;
 using TwitchOverlayHelper.Pets;
@@ -42,6 +43,13 @@ public sealed class DockServerTests
     private static async Task<(DockServer Server, AppSettings Settings, HttpClient Client, ChatHub Hub, NicknameBook Nicknames)> StartWithBookAsync(string? loggedInUserId)
     {
         var settings = new AppSettings { DockServerPort = FreePort() };
+        (DockServer server, ChatHub hub, NicknameBook nicknames) = CreateServer(settings, loggedInUserId);
+        Assert.True(await server.StartAsync());
+        return (server, settings, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{settings.DockServerPort}") }, hub, nicknames);
+    }
+
+    private static (DockServer Server, ChatHub Hub, NicknameBook Nicknames) CreateServer(AppSettings settings, string? loggedInUserId)
+    {
         settings.Normalize();
 
         var store = new TokenStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".bin"));
@@ -72,9 +80,7 @@ public sealed class DockServerTests
             Nicknames = nicknames,
             Emotes = new UsableEmoteCatalog(api)
         });
-
-        Assert.True(await server.StartAsync());
-        return (server, settings, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{settings.DockServerPort}") }, hub, nicknames);
+        return (server, hub, nicknames);
     }
 
     private static async Task<string> ErrorOfAsync(HttpResponseMessage response)
@@ -82,6 +88,43 @@ public sealed class DockServerTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         using JsonDocument json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("error").GetString() ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Holds every address on the port exclusively, which makes Windows answer a bind with "access
+    /// denied" – the same answer as for a port it has reserved for itself.
+    /// </summary>
+    [Fact]
+    public async Task StartAsync_ShouldReportThePort_WhenWindowsRefusesIt()
+    {
+        using var holder = new TcpListener(IPAddress.Any, 0) { ExclusiveAddressUse = true };
+        holder.Start();
+        int port = ((IPEndPoint)holder.LocalEndpoint).Port;
+        await using DockServer server = CreateServer(new AppSettings { DockServerPort = port }, loggedInUserId: null).Server;
+
+        bool started = await server.StartAsync();
+
+        started.Should().BeFalse();
+        server.LastError.Should().Contain(port.ToString());
+    }
+
+    [Fact]
+    public async Task StartAsync_ShouldServeOnTheNewPort_WhenThePortIsChangedAfterAFailure()
+    {
+        using var holder = new TcpListener(IPAddress.Loopback, 0);
+        holder.Start();
+        var settings = new AppSettings { DockServerPort = ((IPEndPoint)holder.LocalEndpoint).Port };
+        await using DockServer server = CreateServer(settings, loggedInUserId: null).Server;
+        (await server.StartAsync()).Should().BeFalse();
+
+        settings.DockServerPort = FreePort();
+        await server.StopAsync();
+        bool started = await server.StartAsync();
+
+        started.Should().BeTrue();
+        server.LastError.Should().BeNull();
+        using var client = new HttpClient();
+        (await client.GetAsync(server.DockUrl)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

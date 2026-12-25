@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -86,21 +87,25 @@ public sealed class DockServer(DockServerContext context) : IAsyncDisposable
         if (_app is not null) return true;
 
         int port = context.Settings.DockServerPort;
+        WebApplication app = Build(port);
         try
         {
-            WebApplication app = Build(port);
             await app.StartAsync().ConfigureAwait(false);
-            _app = app;
-            Port = port;
-            LastError = null;
-            return true;
         }
-        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidOperationException)
+        // Kestrel turns a port in use into an IOException, but passes on the SocketException for one
+        // Windows refuses to give out.
+        catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or InvalidOperationException)
         {
+            await app.DisposeAsync().ConfigureAwait(false);
             // No fallback to another port: the dock URL is pasted into OBS once and must stay stable.
-            LastError = $"Port {port} är upptagen av ett annat program. Välj en annan port i inställningarna.";
+            LastError = $"Port {port} går inte att använda. Ett annat program har den, eller så har Windows reserverat den. Byt port under Ändra chattens läsbarhet.";
             return false;
         }
+
+        _app = app;
+        Port = port;
+        LastError = null;
+        return true;
     }
 
     public async Task StopAsync()

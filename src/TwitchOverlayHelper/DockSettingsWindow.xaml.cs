@@ -6,20 +6,25 @@ using TwitchOverlayHelper.Settings;
 namespace TwitchOverlayHelper;
 
 /// <summary>
-/// Reading settings for the OBS dock, kept out of the dock itself, where space is scarce.
+/// Reading settings for the OBS dock, kept out of the dock itself, where space is scarce, and the
+/// port the dock is served on.
 /// </summary>
 public partial class DockSettingsWindow : Window
 {
     private readonly AppSettings _settings;
     private readonly Action _onChanged;
+    private readonly Func<Task<string>> _restartServer;
     private bool _loading = true;
 
-    public DockSettingsWindow(AppSettings settings, Action onChanged)
+    /// <param name="restartServer">Restarts the server on the port in the settings and returns how it went, worded for the user.</param>
+    public DockSettingsWindow(AppSettings settings, Action onChanged, Func<Task<string>> restartServer)
     {
         InitializeComponent();
         DarkTitleBar.Enable(this);
         _settings = settings;
         _onChanged = onChanged;
+        _restartServer = restartServer;
+        PortBox.Text = settings.DockServerPort.ToString();
         Populate();
         _loading = false;
     }
@@ -123,6 +128,20 @@ public partial class DockSettingsWindow : Window
         Populate();
         _loading = false;
         _onChanged();
+    }
+
+    private async void ChangePort_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(PortBox.Text.Trim(), out int port) || port is < AppSettings.MinServerPort or > AppSettings.MaxServerPort)
+        {
+            PortStatus.Text = $"Skriv ett tal mellan {AppSettings.MinServerPort} och {AppSettings.MaxServerPort}.";
+            return;
+        }
+
+        PortButton.IsEnabled = false;
+        _settings.DockServerPort = port;
+        PortStatus.Text = await _restartServer();
+        PortButton.IsEnabled = true;
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
