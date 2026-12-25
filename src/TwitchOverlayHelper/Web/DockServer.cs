@@ -144,6 +144,7 @@ public sealed class DockServer(DockServerContext context) : IAsyncDisposable
     {
         // OBS caches aggressively and would show a stale dock after an app update.
         http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.ContentSecurityPolicy = ContentPolicy(http.Request.Path);
 
         bool needsKey = http.Request.Path.StartsWithSegments("/api") || http.Request.Path.StartsWithSegments("/ws");
         if (needsKey)
@@ -163,6 +164,19 @@ public sealed class DockServer(DockServerContext context) : IAsyncDisposable
         }
 
         await next(http).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What a page may load. Scripts come from the app alone, on every page. Styles, fonts and
+    /// pictures are left open on the pages that show chat: emotes, badges and GIFs live on other
+    /// hosts, and so can anything the streamer writes under Custom CSS in OBS.
+    /// </summary>
+    private static string ContentPolicy(PathString path)
+    {
+        const string ownScripts = "script-src 'self'; object-src 'none'; base-uri 'none'";
+        // The pet pages draw files that can come from anyone, and need no picture from elsewhere.
+        bool drawsPets = path.Value?.StartsWith("/pet", StringComparison.OrdinalIgnoreCase) == true;
+        return drawsPets ? ownScripts + "; img-src 'self' data:" : ownScripts;
     }
 
     private bool IsAuthorized(HttpContext http)

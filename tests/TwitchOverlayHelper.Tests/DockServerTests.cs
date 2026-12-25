@@ -127,6 +127,45 @@ public sealed class DockServerTests
         (await client.GetAsync(server.DockUrl)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    public static TheoryData<string> Pages =>
+        ["index.html", "stream.html", "tts.html", "pets.html", "pet-preview.html", "pet-inspect.html", "fight.html"];
+
+    [Theory]
+    [MemberData(nameof(Pages))]
+    public async Task Page_ShouldRunOnlyTheAppsOwnScripts_WhenServed(string page)
+    {
+        (DockServer server, _, HttpClient client) = await StartAsync();
+        await using (server)
+        {
+            HttpResponseMessage response = await client.GetAsync("/" + page);
+
+            string policy = response.Headers.GetValues("Content-Security-Policy").Should().ContainSingle().Subject;
+            policy.Split("; ").Should().Contain("script-src 'self'");
+            // The policy stops inline scripts and handlers, the page's own included.
+            string html = await response.Content.ReadAsStringAsync();
+            html.Should().NotMatchRegex(@"<script(?![^>]*\bsrc=)").And.NotMatchRegex(@"<[^>]+\son\w+=");
+        }
+        client.Dispose();
+    }
+
+    /// <summary>A pet drawing is a stranger's file, and a picture it fetched would hand them the streamer's address.</summary>
+    [Theory]
+    [InlineData("pets.html")]
+    [InlineData("pet-preview.html")]
+    [InlineData("pet-inspect.html")]
+    public async Task PetPage_ShouldLoadPicturesOnlyFromTheApp_WhenServed(string page)
+    {
+        (DockServer server, _, HttpClient client) = await StartAsync();
+        await using (server)
+        {
+            HttpResponseMessage response = await client.GetAsync("/" + page);
+
+            string policy = response.Headers.GetValues("Content-Security-Policy").Should().ContainSingle().Subject;
+            policy.Split("; ").Should().Contain("img-src 'self' data:");
+        }
+        client.Dispose();
+    }
+
     [Fact]
     public async Task ServesTheDockPageFromEmbeddedResources()
     {

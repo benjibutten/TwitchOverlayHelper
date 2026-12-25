@@ -23,9 +23,13 @@ const SPRITE_CELL_H = 208;
 
 /* A drawing is a file in the streamer's own pets folder, but a pet downloaded from someone else is
    a stranger's markup – and the pages that show it carry the dock's access key. Every body is
-   therefore parsed into an inert document and stripped of scripts, event handlers and outbound
-   references before it is allowed near the DOM. Ordinary drawing markup, animations included,
-   passes through untouched. */
+   therefore parsed into an inert document and stripped of scripts, event handlers, outbound
+   references and everything that is not SVG before it is allowed near the DOM. Ordinary drawing
+   markup, animations included, passes through untouched.
+
+   The checked nodes themselves go into the page. Written out as text and parsed a second time,
+   harmless markup can come back as something else. */
+const SVG_NS = "http://www.w3.org/2000/svg";
 const UNSAFE_TAGS = new Set(["script", "foreignobject", "iframe", "object", "embed"]);
 const URL_ATTRS = new Set(["href", "xlink:href", "src"]);
 
@@ -40,69 +44,91 @@ const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
 const CSS_BACKSLASH = /\\/g;
 const CSS_AT_RULE = /@(import|namespace)[^;{}]*;?/gi;
 /* A reference to somewhere inside the drawing (a gradient, a mask, a filter) fetches nothing and
-   is kept. The optional quote is skipped by the lookahead, so `url("#grad")` counts as local. */
-const CSS_URL = /url\((?!\s*['"]?\s*#)[^)]*\)/gi;
+   is kept. The optional quote is skipped by the lookahead, so `url("#grad")` counts as local. The
+   closing parenthesis is optional, as it is to a browser when the text ends. */
+const CSS_URL = /url\((?!\s*['"]?\s*#)[^)]*\)?/gi;
+/* The functions that take an address as a plain string, without url(). */
+const CSS_STRING_URL = /(image-set|image|src)\(/gi;
 
 function sanitizeCss(text) {
   return text
     .replace(CSS_COMMENT, "")
     .replace(CSS_BACKSLASH, "")
-    .replace(CSS_AT_RULE, "")
+    // A space rather than nothing, so the text on either side cannot join into a new rule.
+    .replace(CSS_AT_RULE, " ")
     // Left pointing at nothing rather than taken out: a paint or a mask whose declaration vanished
     // falls back to something visible, and a drawing missing half its fills reads as a broken pet
     // rather than a safe one.
-    .replace(CSS_URL, "url(#)");
+    .replace(CSS_URL, "url(#)")
+    .replace(CSS_STRING_URL, "none(");
 }
 
-/* One attribute's CSS made safe, or null when nothing in it needed changing. Applies to the style
-   attribute and to any value with a url( or a backslash: fill, filter, mask and clip-path reach
-   the network the same way. */
-function safeCssAttr(name, value) {
-  if (name !== "style" && !value.includes("url(") && !value.includes("\\")) return null;
-  const safe = sanitizeCss(value);
-  return safe === value ? null : safe;
-}
-
-function sanitizeBody(markup) {
+/* The drawing in a pet's file as an inert element, or null when there is none. */
+function parseBody(markup) {
   // Parsed as HTML rather than XML: nothing runs and nothing is fetched either way, but the HTML
   // parser forgives the hand-edited files a streamer is invited to write.
-  const svg = new DOMParser().parseFromString(markup, "text/html").body.querySelector("svg");
-  if (!svg) return "";
-  scrub(svg);
-  return svg.outerHTML;
+  return new DOMParser().parseFromString(markup, "text/html").body.querySelector("svg");
 }
 
+/* The drawing of one species, safe to put in the page and with ids of its own. A file without a
+   drawing gives the fallback figure. */
+function drawingFrom(markup, species) {
+  const svg = parseBody(markup) || parseBody(FALLBACK_BODY);
+  scrub(svg);
+  scopeIds(svg, species);
+  return svg;
+}
+
+/* Makes an element and everything in it safe, and returns how many things had to be changed. */
 function scrub(el) {
+  let changed = 0;
   for (const attr of [...el.attributes]) {
     const name = attr.name.toLowerCase();
-    const value = attr.value.trim();
+    const value = attr.value.trim().toLowerCase();
     if (name.startsWith("on") ||
-        // <set attributeName="onclick" …> would otherwise smuggle a handler back in.
-        (name === "attributename" && value.toLowerCase().startsWith("on")) ||
+        // <set attributeName="onclick" …> would otherwise smuggle a handler back in, and
+        // attributeName="href" an address.
+        (name === "attributename" && (value.startsWith("on") || URL_ATTRS.has(value))) ||
         // Only local fragments survive, so no javascript: link and no call home for a tracking pixel.
         (URL_ATTRS.has(name) && !value.startsWith("#"))) {
-      el.removeAttribute(attr.name);
+      el.removeAttributeNode(attr);
+      changed++;
       continue;
     }
-    const safe = safeCssAttr(name, attr.value);
-    if (safe !== null) el.setAttribute(attr.name, safe);
+    // Every attribute, not only style: fill, filter, mask and clip-path reach the network the same
+    // way, and an animation can carry their values under other names.
+    const safe = sanitizeCss(attr.value);
+    if (safe !== attr.value) { attr.value = safe; changed++; }
   }
   for (const child of [...el.children]) {
     const tag = child.tagName.toLowerCase();
-    if (UNSAFE_TAGS.has(tag)) { child.remove(); continue; }
-    // A stylesheet is text rather than markup, so the scrub has to reach inside it.
-    if (tag === "style") child.textContent = sanitizeCss(child.textContent);
-    scrub(child);
+    // HTML can sit inside a <desc> or a <title>, with its own ways to run and to fetch.
+    if (child.namespaceURI !== SVG_NS || UNSAFE_TAGS.has(tag)) { child.remove(); changed++; continue; }
+    if (tag === "style") {
+      // A stylesheet is text rather than markup, so the scrub has to reach inside it. Always
+      // written back: an element inside the style splits its text, and could hide a rule.
+      const safe = sanitizeCss(child.textContent);
+      if (safe !== child.textContent) changed++;
+      child.textContent = safe;
+    }
+    changed += scrub(child);
   }
+  return changed;
 }
 
 /* Ids inside a body are local to that pet: two pets copied from the same file would otherwise
    fight over the same gradient, and the first one in the DOM would win for both. */
 function scopeIds(svg, species) {
-  return svg
-    .replace(/id="([^"]*)"/g, `id="${species}--$1"`)
-    .replace(/url\(#([^)]*)\)/g, `url(#${species}--$1)`)
-    .replace(/href="#([^"]*)"/g, `href="#${species}--$1"`);
+  const scoped = (css) => css.replace(/url\(\s*(['"]?)\s*#/gi, `url($1#${species}--`);
+  for (const el of [svg, ...svg.querySelectorAll("*")]) {
+    for (const attr of el.attributes) {
+      const name = attr.name.toLowerCase();
+      if (name === "id") attr.value = `${species}--${attr.value}`;
+      else if (URL_ATTRS.has(name)) attr.value = attr.value.trim().replace("#", `#${species}--`);
+      else attr.value = scoped(attr.value);
+    }
+    if (el.tagName.toLowerCase() === "style") el.textContent = scoped(el.textContent);
+  }
 }
 
 /* Which halo a species wears. The tiers are written by hand into pet.json, so anything

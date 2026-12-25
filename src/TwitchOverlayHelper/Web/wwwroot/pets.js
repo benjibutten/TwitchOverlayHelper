@@ -127,7 +127,7 @@ function syncPets(list) {
    plain SVG in a 100×100 box that shares a part contract with the CSS: .eye blinks, .glow pulses,
    .arm-left/.arm-right swing and wave, .leg-a/.leg-b walk. A pet without legs bobs along instead. */
 
-const bodies = new Map(); // species id -> svg markup
+const bodies = new Map(); // species id -> the drawing, copied into the page for each pet
 const pending = new Map(); // species id -> in-flight fetch
 let generation = 0; // bumped on reload, so a fetch started before an edit cannot land after it
 
@@ -143,9 +143,8 @@ function loadBody(species) {
     job = fetch(url)
       .then((response) => (response.ok ? response.text() : ""))
       .catch(() => "")
-      .then((svg) => {
-        const safe = sanitizeBody(svg);
-        const body = safe.length > 0 ? scopeIds(safe, species) : FALLBACK_BODY;
+      .then((markup) => {
+        const body = drawingFrom(markup, species);
         if (started === generation) {
           bodies.set(species, body);
           pending.delete(species);
@@ -156,6 +155,8 @@ function loadBody(species) {
   }
   return job;
 }
+
+function showBody(host, body) { host.replaceChildren(document.importNode(body, true)); }
 
 function flavorEmoji(pet) {
   const emoji = catalog.get(pet.species)?.emoji;
@@ -232,13 +233,13 @@ function applyBody(pet) {
   pet.el.classList.remove("is-sprite");
   const species = pet.species;
   const cached = bodies.get(species);
-  if (cached !== undefined) { wrap.innerHTML = cached; return; }
+  if (cached !== undefined) { showBody(wrap, cached); return; }
 
   // First pet of this species on screen: the drawing arrives a moment later.
   wrap.innerHTML = "";
   const started = generation;
-  loadBody(species).then((svg) => {
-    if (!pet.removed && pet.species === species && started === generation) wrap.innerHTML = svg;
+  loadBody(species).then((body) => {
+    if (!pet.removed && pet.species === species && started === generation) showBody(wrap, body);
   });
 }
 
@@ -644,7 +645,7 @@ function portrait(species) {
   const art = document.createElement("div");
   art.className = "spin-art";
   cell.appendChild(art);
-  loadBody(species).then((svg) => { art.innerHTML = svg; });
+  loadBody(species).then((body) => showBody(art, body));
   return cell;
 }
 

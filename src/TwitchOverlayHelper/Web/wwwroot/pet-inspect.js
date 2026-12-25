@@ -266,38 +266,22 @@ function loadDrawing(def, wrap) {
     .catch(() => "")
     .then((markup) => {
       if (state.def?.id !== forPet || started !== state.generation) return;
-      const safe = sanitizeBody(markup);
-      state.bodyReport = reviewDrawing(markup, safe);
-      wrap.innerHTML = safe.length > 0 ? scopeIds(safe, forPet) : FALLBACK_BODY;
+      state.bodyReport = reviewDrawing(markup);
+      wrap.replaceChildren(drawingFrom(markup, forPet));
       renderReport();
     });
 }
 
 /* What the app will and will not be able to do with this drawing. The part names are a contract
    with pets.css: no .eye and the pet never blinks, no legs and it slides along rather than walks. */
-function reviewDrawing(markup, safe) {
-  const doc = new DOMParser().parseFromString(markup, "text/html");
-  const svg = doc.body.querySelector("svg");
+function reviewDrawing(markup) {
+  const svg = parseBody(markup);
   if (!svg) return { missing: true };
 
-  let stripped = 0;
-  for (const el of svg.querySelectorAll("*")) {
-    const tag = el.tagName.toLowerCase();
-    if (UNSAFE_TAGS.has(tag)) { stripped++; continue; }
-    // A stylesheet counts once, however much was removed from it.
-    if (tag === "style" && sanitizeCss(el.textContent) !== el.textContent) stripped++;
-    for (const attr of el.attributes) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || (URL_ATTRS.has(name) && !attr.value.trim().startsWith("#"))) stripped++;
-      // The same reach as the overlay's: CSS that fetches counts too, wherever it was written.
-      else if (safeCssAttr(name, attr.value) !== null) stripped++;
-    }
-  }
-
+  const stripped = scrub(svg);
   const has = (selector) => svg.querySelector(selector) !== null;
   return {
     missing: false,
-    empty: safe.length === 0,
     viewBox: svg.getAttribute("viewBox") || "",
     elements: svg.querySelectorAll("*").length,
     stripped,
@@ -625,7 +609,7 @@ function renderReport() {
   } else {
     const report = state.bodyReport;
     if (!report) lines.push(row("Ritning", "hämtar …"));
-    else if (report.missing || report.empty) {
+    else if (report.missing) {
       notes.push(["bad", "Ritningen kunde inte läsas som SVG. Overlayen visar reservfiguren i stället."]);
     } else {
       lines.push(row("viewBox", report.viewBox ? html`<code>${report.viewBox}</code>` : "saknas"));
