@@ -1,4 +1,5 @@
 using System.Net.Http;
+using AwesomeAssertions;
 using TwitchOverlayHelper.Settings;
 using TwitchOverlayHelper.Speech;
 using TwitchOverlayHelper.Twitch;
@@ -592,5 +593,36 @@ public sealed class TtsServiceTests
         service.Handle(Request(text: "hej på dig din underbara lilla vän i chatten"));
 
         Assert.Equal("hej på dig din", Assert.Single(service.Snapshot()).Text);
+    }
+
+    [Fact]
+    public async Task Handle_ShouldPayBackWithAReadableReason_WhenTheSynthesisTakesTooLong()
+    {
+        var secrets = new SpeechSecretStore(SpeechFixture.TempPath(".bin"));
+        secrets.Save(new SpeechSecrets("deepseek", "eleven"));
+        using var client = new HttpClient(new HangingHandler());
+        using var sut = new TtsService(client, Configured(requireApproval: false), secrets, (_, _) => Task.CompletedTask,
+            SpeechFixture.TempPath(string.Empty), synthesisLimit: TimeSpan.FromMilliseconds(100));
+        var answers = new List<(RedemptionStatus, string)>();
+        sut.Answered += (_, status, reason) => answers.Add((status, reason));
+
+        sut.Handle(Request());
+        await SettleAsync(sut);
+
+        answers.Should().Equal((RedemptionStatus.Canceled, "ElevenLabs hann inte skapa ljudet i tid."));
+    }
+
+    [Fact]
+    public async Task SpeakTestAsync_ShouldGiveUp_WhenTheSynthesisTakesTooLong()
+    {
+        var secrets = new SpeechSecretStore(SpeechFixture.TempPath(".bin"));
+        secrets.Save(new SpeechSecrets("deepseek", "eleven"));
+        using var client = new HttpClient(new HangingHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        using var sut = new TtsService(client, Configured(), secrets, (_, _) => Task.CompletedTask,
+            SpeechFixture.TempPath(string.Empty), synthesisLimit: TimeSpan.FromMilliseconds(100));
+
+        Func<Task> act = () => sut.SpeakTestAsync("hej").WaitAsync(TimeSpan.FromSeconds(20));
+
+        await act.Should().ThrowAsync<SpeechException>().WithMessage("ElevenLabs hann inte skapa ljudet i tid.");
     }
 }

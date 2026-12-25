@@ -125,6 +125,7 @@ public sealed class TtsService : IDisposable
     private readonly ElevenLabsClient _elevenLabs;
     private readonly Func<TtsClip, CancellationToken, Task> _play;
     private readonly string _audioDirectory;
+    private readonly TimeSpan _synthesisLimit;
     private readonly Timer _timer;
 
     private readonly Lock _gate = new();
@@ -140,18 +141,25 @@ public sealed class TtsService : IDisposable
     private bool _pumping;
     private bool _disposed;
 
+    /// <param name="httpClient">
+    /// Must allow a call at least as long as <paramref name="synthesisLimit"/>, or its own timeout
+    /// cuts the synthesis off first.
+    /// </param>
+    /// <param name="synthesisLimit">How long ElevenLabs gets to answer. A minute by default.</param>
     public TtsService(
         HttpClient httpClient,
         AppSettings settings,
         SpeechSecretStore secrets,
         Func<TtsClip, CancellationToken, Task> play,
-        string? audioDirectory = null)
+        string? audioDirectory = null,
+        TimeSpan? synthesisLimit = null)
     {
         _settings = settings;
         _secrets = secrets;
         _play = play;
         _elevenLabs = new ElevenLabsClient(httpClient);
         _audioDirectory = audioDirectory ?? ProfilePaths.Folder("ttscache");
+        _synthesisLimit = synthesisLimit ?? TimeSpan.FromMinutes(1);
         _timer = new Timer(_ => Sweep(), null, SweepInterval, SweepInterval);
     }
 
@@ -540,13 +548,7 @@ public sealed class TtsService : IDisposable
         bool reachedSpeakers = false;
         try
         {
-            string file;
-            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                // The timeout covers the synthesis only; playback has the stop button instead.
-                timeout.CancelAfter(TimeSpan.FromSeconds(60));
-                file = await EnsureAudioAsync(spoken, tts, timeout.Token).ConfigureAwait(false);
-            }
+            string file = await EnsureAudioAsync(spoken, tts, cancellationToken).ConfigureAwait(false);
 
             reachedSpeakers = true;
             // The card shows the request's own text: the synthesised line may carry "Kajsa säger:"
@@ -582,9 +584,21 @@ public sealed class TtsService : IDisposable
         string path = Path.Combine(_audioDirectory, CacheKey(spoken, tts) + ".mp3");
         if (File.Exists(path)) return path;
 
-        byte[] audio = await _elevenLabs
-            .SynthesizeAsync(spoken, tts.VoiceId, _secrets.Current.ElevenLabsApiKey, tts.ElevenLabsModel, cancellationToken)
-            .ConfigureAwait(false);
+        byte[] audio;
+        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            limit.CancelAfter(_synthesisLimit);
+            try
+            {
+                audio = await _elevenLabs
+                    .SynthesizeAsync(spoken, tts.VoiceId, _secrets.Current.ElevenLabsApiKey, tts.ElevenLabsModel, limit.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new SpeechException("ElevenLabs hann inte skapa ljudet i tid.");
+            }
+        }
 
         try
         {

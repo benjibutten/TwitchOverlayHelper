@@ -60,6 +60,8 @@ public partial class MainWindow : Window
     // Its own client: generating a voice clip is slower than any Twitch call, and a name that
     // takes a few seconds to come back must not push the Twitch timeout up for everything else.
     private readonly System.Net.Http.HttpClient _speechHttpClient = new() { Timeout = TimeSpan.FromSeconds(30) };
+    // A whole message takes longer still, and TtsService sets the limit for it.
+    private readonly System.Net.Http.HttpClient _ttsHttpClient = new() { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
     private readonly TwitchSession _session;
     private readonly TwitchApiClient _apiClient;
     /// <summary>
@@ -203,7 +205,7 @@ public partial class MainWindow : Window
         _nameSpeech = new NameSpeechService(_speechHttpClient, _settings, _speechSecrets, _audioPlayer.PlayAsync);
         _hub = new ChatHub(_settings, _badgeCatalog, _session, _petRegistry, _petCatalog, _nicknames) { SpeechEnabled = _nameSpeech.IsConfigured };
         _browserTts = new BrowserTtsOutput(_hub, _ttsAudio, () => _settings.DockAccessKey);
-        _tts = new TtsService(_speechHttpClient, _settings, _speechSecrets, PlayReadingAsync);
+        _tts = new TtsService(_ttsHttpClient, _settings, _speechSecrets, PlayReadingAsync);
         _petService = new PetService(_settings, _petCatalog, _petRegistry, _hub);
         _hub.FightSetup = BuildFightSetup;
         // A cheer with no wait screen open would only start the viewer's cooldown for nothing.
@@ -3172,6 +3174,7 @@ public partial class MainWindow : Window
         _session.Dispose();
         _httpClient.Dispose();
         _speechHttpClient.Dispose();
+        _ttsHttpClient.Dispose();
         _trayIcon.ContextMenuStrip?.Dispose();
         _trayIcon.Dispose();
     }
