@@ -103,6 +103,9 @@ public partial class EdgeAlertWindow : Window
         var softInOut = new SineEase { EasingMode = EasingMode.EaseInOut };
 
         var animation = new DoubleAnimationUsingKeyFrames();
+        // The window covers the whole screen and is redrawn in full for every frame, on the machine
+        // that runs the game. A slow fade looks the same at half of WPF's 60.
+        Timeline.SetDesiredFrameRate(animation, 30);
         animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         animation.KeyFrames.Add(new EasingDoubleKeyFrame(peak, At(fadeIn), softIn));
         for (double t = fadeIn + PulseSeconds / 2; t + PulseSeconds / 2 <= totalSeconds - fadeOut; t += PulseSeconds)
