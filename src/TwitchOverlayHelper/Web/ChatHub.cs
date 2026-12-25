@@ -64,6 +64,8 @@ public sealed class ChatHub(
     private readonly Lock _historyLock = new();
     // Written from the EventSub reader and read by every dock that connects.
     private readonly Lock _hypeTrainLock = new();
+    private readonly Lock _ttsLock = new();
+    private readonly Lock _overlayCountLock = new();
 
     private long _historyVersion;
     private HypeTrainState? _hypeTrain;
@@ -104,15 +106,13 @@ public sealed class ChatHub(
     public event Action<string>? SpinShown;
 
     /// <summary>
-    /// The reading page reporting that it has finished – or failed to start – one clip, by the id
-    /// it was sent. The only signal that a reading reached the mix.
+    /// What became of one clip, by the id it was sent with. True as soon as one reading page has
+    /// played it; false once every page it was sent to has failed or gone away. The only signal that
+    /// a reading reached the mix.
     /// </summary>
     public event Action<string, bool>? TtsPlaybackFinished;
 
-    /// <summary>
-    /// Raised with the new count whenever a reading page connects or goes away. A clip in flight
-    /// when the last page leaves is never reported through <see cref="TtsPlaybackFinished"/>.
-    /// </summary>
+    /// <summary>Raised with the new count whenever a reading page connects or goes away.</summary>
     public event Action<int>? TtsOverlayCountChanged;
 
     /// <summary>
@@ -412,8 +412,13 @@ public sealed class ChatHub(
     /// Publishes the paid readings waiting on the streamer, as the whole list each time. Sent to
     /// docks only: the text is unapproved, and the other pages are the ones the viewers see.
     /// </summary>
-    public void PublishTts() =>
-        SendTo(DockView.Dock, DockJson.Serialize(new DockEnvelope<IReadOnlyList<TtsEntry>>("tts", TtsSnapshot())));
+    public void PublishTts()
+    {
+        // Read and sent in one step: the queue changes from several threads, and an older list sent
+        // last would stay in the bar.
+        lock (_ttsLock)
+            SendTo(DockView.Dock, DockJson.Serialize(new DockEnvelope<IReadOnlyList<TtsEntry>>("tts", TtsSnapshot())));
+    }
 
     private IReadOnlyList<TtsEntry> TtsSnapshot() => TtsPending?.Invoke() ?? [];
 
@@ -440,8 +445,35 @@ public sealed class ChatHub(
                 clip.Source == TtsSource.PowerUp ? "powerUp" : "reward")
             : new DockTtsPlay(playbackId, url, clip.Volume);
 
-        Fan(DockJson.Serialize(new DockEnvelope<DockTtsPlay>("ttsPlay", play)), client => client.View == DockView.Tts);
-        return TtsOverlayCount;
+        int told = 0;
+        // Every page is marked before any is sent the clip, or the first could fail and be taken for
+        // the only one that had it.
+        lock (_ttsLock)
+        {
+            foreach (KeyValuePair<Guid, Client> entry in _clients)
+            {
+                if (entry.Value.View != DockView.Tts) continue;
+                entry.Value.Clip = playbackId;
+                told++;
+            }
+        }
+        SendTo(DockView.Tts, DockJson.Serialize(new DockEnvelope<DockTtsPlay>("ttsPlay", play)));
+        return told;
+    }
+
+    /// <summary>
+    /// One reading page is through with a clip it did not play to the end: it failed, or the page
+    /// went away. The clip has failed only when no other page still has it.
+    /// </summary>
+    private void GiveUpClip(Client client, string playbackId)
+    {
+        lock (_ttsLock)
+        {
+            if (client.Clip == playbackId) client.Clip = null;
+            foreach (KeyValuePair<Guid, Client> entry in _clients)
+                if (entry.Value.Clip == playbackId) return;
+        }
+        TtsPlaybackFinished?.Invoke(playbackId, false);
     }
 
     /// <summary>
@@ -675,18 +707,23 @@ public sealed class ChatHub(
         ? new DockHistoryItem("event", null, DockMapper.ToDock(chatEvent))
         : new DockHistoryItem("message", ToDock(item.Message!), null);
 
-    /// <summary>One open socket and which page it belongs to.</summary>
-    private sealed record Client(Channel<string> Outbound, DockView View);
+    /// <summary>
+    /// One open socket and which page it belongs to. Cancelling <paramref name="Dropped"/> closes it.
+    /// </summary>
+    private sealed record Client(Channel<string> Outbound, DockView View, CancellationTokenSource Dropped)
+    {
+        /// <summary>The clip a reading page was last sent, until it fails. Guarded by <see cref="_ttsLock"/>.</summary>
+        public string? Clip { get; set; }
+    }
 
     /// <summary>
-    /// Sends the chat and everything that happens in it to the pages that read chat, which
-    /// excludes the pet lawn and the wait screen.
+    /// Sends the chat and everything that happens in it to the two pages that read chat.
     ///
-    /// <para>The lawn must be left out: a client that fills its bounded queue is dropped, and a
-    /// raid's worth of chat frames the lawn never reads could close its socket. No lawn connected
-    /// refunds the pets on it.</para>
+    /// <para>The lawn and the reading page must be left out: a client that fills its bounded queue
+    /// is dropped, and a raid's worth of chat frames they never read could close their sockets. No
+    /// lawn connected refunds the pets on it, and no reading page the clip being played.</para>
     /// </summary>
-    private void Send(string payload) => Fan(payload, client => client.View is not (DockView.Pets or DockView.Fight));
+    private void Send(string payload) => Fan(payload, client => client.View is DockView.Dock or DockView.Stream);
 
     /// <summary>
     /// Sends to one kind of page only. Private data – the nicknames, who is logged in, the
@@ -709,8 +746,9 @@ public sealed class ChatHub(
         {
             Client client = entry.Value;
             if (!wants(client)) continue;
-            // A dock that cannot keep up is dropped rather than allowed to stall the whole fan-out.
-            if (!client.Outbound.Writer.TryWrite(payload)) client.Outbound.Writer.TryComplete();
+            // A page that cannot keep up is disconnected rather than allowed to stall the whole
+            // fan-out. Cancelled on another thread: the callbacks must not run under a caller's lock.
+            if (!client.Outbound.Writer.TryWrite(payload)) _ = client.Dropped.CancelAsync();
         }
     }
 
@@ -722,6 +760,19 @@ public sealed class ChatHub(
         foreach (KeyValuePair<Guid, Client> entry in _clients)
             if (entry.Value.View == view) count++;
         return count;
+    }
+
+    /// <summary>
+    /// Raises the count event for a page that came or went. Counted and raised in one step, so the
+    /// last count anyone hears is the current one.
+    /// </summary>
+    private void ReportOverlayCount(DockView view)
+    {
+        lock (_overlayCountLock)
+        {
+            if (view == DockView.Pets) PetOverlayCountChanged?.Invoke(PetOverlayCount);
+            else if (view == DockView.Tts) TtsOverlayCountChanged?.Invoke(TtsOverlayCount);
+        }
     }
 
     /// <summary>Runs one dock connection until the socket closes.</summary>
@@ -736,12 +787,15 @@ public sealed class ChatHub(
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true
         });
-        _clients[id] = new Client(outbound, view);
-        if (view == DockView.Pets) PetOverlayCountChanged?.Invoke(PetOverlayCount);
-        else if (view == DockView.Tts) TtsOverlayCountChanged?.Invoke(TtsOverlayCount);
+        // Not disposed: Fan may still hold the client when this method returns.
+        var dropped = new CancellationTokenSource();
+        using CancellationTokenRegistration aborted = cancellationToken.Register(dropped.Cancel);
+        var client = new Client(outbound, view, dropped);
+        _clients[id] = client;
 
         try
         {
+            ReportOverlayCount(view);
             string hello = view switch
             {
                 DockView.Stream => BuildStreamHello(),
@@ -756,15 +810,15 @@ public sealed class ChatHub(
                     : DockJson.Serialize(new DockEnvelope<DockFightSetup>("hello", FightSetup())),
                 _ => BuildHello(canSend)
             };
-            await SendFrameAsync(socket, hello, cancellationToken).ConfigureAwait(false);
+            await SendFrameAsync(socket, hello, dropped.Token).ConfigureAwait(false);
             // Completes the outbound channel when the socket closes, which ends the loop below even
             // for an idle dock.
-            Task drain = DrainThenCompleteAsync(socket, outbound, view, cancellationToken);
+            Task drain = DrainThenCompleteAsync(socket, client);
 
-            await foreach (string payload in outbound.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (string payload in outbound.Reader.ReadAllAsync(dropped.Token).ConfigureAwait(false))
             {
                 if (socket.State != WebSocketState.Open) break;
-                await SendFrameAsync(socket, payload, cancellationToken).ConfigureAwait(false);
+                await SendFrameAsync(socket, payload, dropped.Token).ConfigureAwait(false);
             }
             await drain.ConfigureAwait(false);
         }
@@ -774,15 +828,15 @@ public sealed class ChatHub(
         {
             _clients.TryRemove(id, out _);
             outbound.Writer.TryComplete();
-            if (view == DockView.Pets) PetOverlayCountChanged?.Invoke(PetOverlayCount);
-            else if (view == DockView.Tts) TtsOverlayCountChanged?.Invoke(TtsOverlayCount);
+            ReportOverlayCount(view);
+            if (client.Clip is { } unfinished) GiveUpClip(client, unfinished);
         }
     }
 
-    private async Task DrainThenCompleteAsync(WebSocket socket, Channel<string> outbound, DockView view, CancellationToken cancellationToken)
+    private async Task DrainThenCompleteAsync(WebSocket socket, Client client)
     {
-        try { await DrainIncomingAsync(socket, view, cancellationToken).ConfigureAwait(false); }
-        finally { outbound.Writer.TryComplete(); }
+        try { await DrainIncomingAsync(socket, client).ConfigureAwait(false); }
+        finally { client.Outbound.Writer.TryComplete(); }
     }
 
     /// <summary>
@@ -790,7 +844,7 @@ public sealed class ChatHub(
     /// reading them is what detects a closed socket. The pet overlay, the reading page and the
     /// wait screen also send reports, which go to <see cref="ReadReport"/>.
     /// </summary>
-    private async Task DrainIncomingAsync(WebSocket socket, DockView view, CancellationToken cancellationToken)
+    private async Task DrainIncomingAsync(WebSocket socket, Client client)
     {
         byte[] buffer = new byte[512];
         var message = new StringBuilder();
@@ -798,9 +852,9 @@ public sealed class ChatHub(
         {
             while (socket.State == WebSocketState.Open)
             {
-                WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, cancellationToken).ConfigureAwait(false);
+                WebSocketReceiveResult result = await socket.ReceiveAsync(buffer, client.Dropped.Token).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close) break;
-                if (view is not (DockView.Pets or DockView.Tts or DockView.Fight) || result.MessageType != WebSocketMessageType.Text) continue;
+                if (client.View is not (DockView.Pets or DockView.Tts or DockView.Fight) || result.MessageType != WebSocketMessageType.Text) continue;
 
                 // Capped so a page cannot grow this buffer without limit; no valid report is this long.
                 if (message.Length < 2048) message.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
@@ -808,7 +862,7 @@ public sealed class ChatHub(
 
                 string payload = message.ToString();
                 message.Clear();
-                ReadReport(payload, view);
+                ReadReport(payload, client);
             }
         }
         catch (OperationCanceledException) { }
@@ -820,8 +874,9 @@ public sealed class ChatHub(
     /// report, and an unknown or malformed frame is ignored: these sockets sit on the broadcast
     /// machine, and nothing a browser sends may end a connection.
     /// </summary>
-    private void ReadReport(string payload, DockView view)
+    private void ReadReport(string payload, Client client)
     {
+        DockView view = client.View;
         try
         {
             using JsonDocument document = JsonDocument.Parse(payload);
@@ -844,7 +899,7 @@ public sealed class ChatHub(
                     TtsPlaybackFinished?.Invoke(id, true);
                     return;
                 case "ttsFailed" when view == DockView.Tts:
-                    TtsPlaybackFinished?.Invoke(id, false);
+                    GiveUpClip(client, id);
                     return;
                 case "fightLineup" when view == DockView.Fight:
                     if (Text(frame, "p2") is { Length: > 0 and <= 64 } p2 && id.Length <= 64) FightLineupReported?.Invoke(id, p2);

@@ -1026,6 +1026,83 @@ public sealed class DockServerTests
         client.Dispose();
     }
 
+    /// <summary>
+    /// A page that has stopped reading is cut off, not left connected and silent: the closed socket is
+    /// what makes it reconnect and get the chat as it stands.
+    /// </summary>
+    [Fact]
+    public async Task Page_ShouldBeDisconnected_WhenItFallsTooFarBehind()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var dock = new ClientWebSocket();
+            await dock.ConnectAsync(new Uri(SocketUrl(settings, "")), timeout.Token);
+            byte[] buffer = new byte[64 * 1024];
+            await dock.ReceiveAsync(buffer, timeout.Token);
+
+            string text = new('x', 8000);
+            for (int i = 0; i < 2000; i++)
+                hub.PublishMessage(new ChatMessage($"{i}", "Någon", text, "#ffffff", [], false, false, DateTimeOffset.Now));
+
+            // Gone from the hub although the page has not read a thing.
+            while (hub.ClientCount > 0) await Task.Delay(20, timeout.Token);
+
+            Func<Task> readOn = async () =>
+            {
+                while ((await dock.ReceiveAsync(buffer, timeout.Token)).MessageType != WebSocketMessageType.Close) { }
+                throw new WebSocketException("closed");
+            };
+            await readOn.Should().ThrowAsync<WebSocketException>();
+        }
+        client.Dispose();
+    }
+
+    /// <summary>
+    /// A scene change closes one lawn while another opens. A count that is reported late would leave
+    /// the ledger believing the lawn is gone, and refund the pets on it.
+    /// </summary>
+    [Fact]
+    public async Task PetOverlayCountChanged_ShouldEndOnTheCurrentCount_WhenOneLawnReplacesAnother()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            byte[] buffer = new byte[64 * 1024];
+            var leaving = new ClientWebSocket();
+            await leaving.ConnectAsync(new Uri(SocketUrl(settings, "pets")), timeout.Token);
+            await leaving.ReceiveAsync(buffer, timeout.Token);
+
+            var emptied = new TaskCompletionSource();
+            using var arrived = new ManualResetEventSlim();
+            int last = -1;
+            hub.PetOverlayCountChanged += count =>
+            {
+                if (count == 0)
+                {
+                    emptied.TrySetResult();
+                    // Held long enough for the arriving lawn to get its report in first, if it can.
+                    arrived.Wait(TimeSpan.FromMilliseconds(500));
+                }
+                else arrived.Set();
+                last = count;
+            };
+
+            leaving.Dispose();
+            await emptied.Task.WaitAsync(timeout.Token);
+            using var arriving = new ClientWebSocket();
+            await arriving.ConnectAsync(new Uri(SocketUrl(settings, "pets")), timeout.Token);
+            await arriving.ReceiveAsync(buffer, timeout.Token);
+            await Task.Delay(100, timeout.Token);
+
+            hub.PetOverlayCount.Should().Be(1);
+            last.Should().Be(1);
+        }
+        client.Dispose();
+    }
+
     // A lawn whose browser source URL names no view connects as a dock, and has to be sent the pet
     // frames all the same.
     [Fact]
@@ -1089,6 +1166,134 @@ public sealed class DockServerTests
             SpeechException failed = await Assert.ThrowsAsync<SpeechException>(() => playing.WaitAsync(timeout.Token));
             // Which is what pays the viewer back: nobody heard the reading.
             Assert.Contains("OBS", failed.Message);
+        }
+        client.Dispose();
+    }
+
+    [Fact]
+    public async Task PlayAsync_ShouldKeepWaiting_WhenOnePageFailsAndAnotherIsPlaying()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            BrowserTtsOutput output = Output(hub, settings);
+            using ClientWebSocket playing = await ReadingPageAsync(settings, timeout.Token);
+            using ClientWebSocket blocked = await ReadingPageAsync(settings, timeout.Token);
+
+            Task play = output.PlayAsync(Clip("uppläsning.mp3"), timeout.Token);
+            string id = await ClipIdAsync(blocked, timeout.Token);
+            await SendAsync(blocked, $$"""{"type":"ttsFailed","id":"{{id}}"}""", timeout.Token);
+            await Task.Delay(200, timeout.Token);
+            play.IsCompleted.Should().BeFalse();
+
+            await SendAsync(playing, $$"""{"type":"ttsPlayed","id":"{{id}}"}""", timeout.Token);
+            await play.WaitAsync(timeout.Token);
+        }
+        client.Dispose();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PlayAsync_ShouldFail_WhenOnePageFailsAndTheOtherFailsOrLeaves(bool leaves)
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            BrowserTtsOutput output = Output(hub, settings);
+            using ClientWebSocket first = await ReadingPageAsync(settings, timeout.Token);
+            using ClientWebSocket second = await ReadingPageAsync(settings, timeout.Token);
+
+            Task play = output.PlayAsync(Clip("uppläsning.mp3"), timeout.Token);
+            string id = await ClipIdAsync(first, timeout.Token);
+            await SendAsync(first, $$"""{"type":"ttsFailed","id":"{{id}}"}""", timeout.Token);
+            await Task.Delay(200, timeout.Token);
+            play.IsCompleted.Should().BeFalse();
+            if (leaves) second.Dispose();
+            else await SendAsync(second, $$"""{"type":"ttsFailed","id":"{{id}}"}""", timeout.Token);
+
+            await play.Invoking(task => task.WaitAsync(timeout.Token)).Should().ThrowAsync<SpeechException>();
+        }
+        client.Dispose();
+    }
+
+    [Fact]
+    public async Task ReadingPage_ShouldNotBeSentTheChat_WhenAMessageArrives()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            string[] frames = await FramesAfterHelloAsync(settings, 1, () =>
+            {
+                hub.PublishMessage(new ChatMessage("1", "Någon", "hej", "#ffffff", [], false, false, DateTimeOffset.Now));
+                hub.PublishTtsStop();
+            }, "tts");
+
+            frames.Should().ContainSingle().Which.Should().Contain("\"type\":\"ttsStop\"");
+        }
+        client.Dispose();
+    }
+
+    private static BrowserTtsOutput Output(ChatHub hub, AppSettings settings)
+    {
+        var output = new BrowserTtsOutput(hub, new TtsAudioStore(), () => settings.DockAccessKey);
+        hub.TtsPlaybackFinished += output.OnFinished;
+        hub.TtsOverlayCountChanged += output.OnOverlayCountChanged;
+        return output;
+    }
+
+    /// <summary>A connected reading page that has read past its hello.</summary>
+    private static async Task<ClientWebSocket> ReadingPageAsync(AppSettings settings, CancellationToken token)
+    {
+        var page = new ClientWebSocket();
+        await page.ConnectAsync(new Uri(SocketUrl(settings, "tts")), token);
+        await page.ReceiveAsync(new byte[64 * 1024], token);
+        return page;
+    }
+
+    /// <summary>The id in the clip the page is sent next.</summary>
+    private static async Task<string> ClipIdAsync(ClientWebSocket page, CancellationToken token)
+    {
+        byte[] buffer = new byte[64 * 1024];
+        WebSocketReceiveResult result = await page.ReceiveAsync(buffer, token);
+        using JsonDocument frame = JsonDocument.Parse(Encoding.UTF8.GetString(buffer, 0, result.Count));
+        return frame.RootElement.GetProperty("payload").GetProperty("id").GetString()!;
+    }
+
+    /// <summary>
+    /// The queue changes from several threads. The frame sent last has to hold the newest queue, or the
+    /// bar keeps showing a reading that is already over.
+    /// </summary>
+    [Fact]
+    public async Task PublishTts_ShouldEndOnTheNewestQueue_WhenTwoChangesOverlap()
+    {
+        (DockServer server, AppSettings settings, HttpClient client, ChatHub hub) = await StartWithHubAsync(loggedInUserId: null);
+        await using (server)
+        {
+            using var secondIsOut = new ManualResetEventSlim();
+            using var firstHasRead = new ManualResetEventSlim();
+            int reads = 0;
+            string[] frames = await FramesAfterHelloAsync(settings, 2, () =>
+            {
+                hub.TtsPending = () =>
+                {
+                    int read = Interlocked.Increment(ref reads);
+                    if (read == 1)
+                    {
+                        firstHasRead.Set();
+                        secondIsOut.Wait(TimeSpan.FromMilliseconds(500));
+                    }
+                    return [new TtsEntry($"{read}", "Kajsa", "hej", 0, "reward", "pending", false, 0, null)];
+                };
+                Task first = Task.Run(hub.PublishTts);
+                firstHasRead.Wait();
+                Task second = Task.Run(() => { hub.PublishTts(); secondIsOut.Set(); });
+                Task.WaitAll(first, second);
+            });
+
+            frames[^1].Should().Contain("\"id\":\"2\"");
         }
         client.Dispose();
     }

@@ -134,7 +134,11 @@ public sealed class DockServer(DockServerContext context) : IAsyncDisposable
         });
 
         WebApplication app = builder.Build();
-        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
+        app.UseWebSockets(new WebSocketOptions
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(20),
+            KeepAliveTimeout = TimeSpan.FromSeconds(20)
+        });
         app.Use(GuardAsync);
         MapEndpoints(app);
         return app;

@@ -48,7 +48,7 @@ Stänger du appen eller byter kanal medan något väntar besvaras det inte. Inl�
 
 Standardvalet är en egen Browser Source som bara låter. Appens eget ljud går ut på skrivbordet och hörs av tittarna bara om OBS fångar Desktop Audio. En browserkälla får egen volym, ljudkanal och monitorering i OBS. Kopiera adressen från appen och lägg till den som Browser Source på 1×1 px.
 
-Sidan kvitterar varje klipp när det är slut. Kvittot håller nästa uppläsning tillbaka tills den pågående är klar. På channel points-spåret är det också beviset för att uppläsningen levererades: en inlösen som aldrig hördes betalas tillbaka. Detsamma gäller när ljudet går ut på den här datorns högtalare och Windows inte kan spela klippet.
+Sidan kvitterar varje klipp när det är slut. Kvittot håller nästa uppläsning tillbaka tills den pågående är klar. På channel points-spåret är det också beviset för att uppläsningen levererades: en inlösen som aldrig hördes betalas tillbaka. Detsamma gäller när ljudet går ut på den här datorns högtalare och Windows inte kan spela klippet. Är adressen öppen på flera ställen räcker det att en av sidorna spelar klippet.
 
 ElevenLabs får en minut på sig att skapa ljudet, och ett klipp väntas in i högst fem minuter. Går tiden ut räknas uppläsningen som misslyckad och nästa i kön tar vid.
 

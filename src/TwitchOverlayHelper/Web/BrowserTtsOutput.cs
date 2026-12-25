@@ -22,7 +22,7 @@ public sealed class BrowserTtsOutput(ChatHub hub, TtsAudioStore audio, Func<stri
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _waiting = new(StringComparer.Ordinal);
 
-    /// <summary>Completes the clip waiting on <paramref name="playbackId"/> with the page's report.</summary>
+    /// <summary>Completes the clip waiting on <paramref name="playbackId"/> with what became of it.</summary>
     public void OnFinished(string playbackId, bool played)
     {
         if (_waiting.TryRemove(playbackId, out TaskCompletionSource<bool>? waiter)) waiter.TrySetResult(played);
