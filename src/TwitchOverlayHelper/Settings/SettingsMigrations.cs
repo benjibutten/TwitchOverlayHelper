@@ -36,9 +36,11 @@ public static class SettingsMigrations
     /// they were left at the default.</description></item>
     /// <item><description>4 – a duplicate can be released onto the lawn; the line that explains
     /// the choice names the <c>{release}</c> command where it was left at the default.</description></item>
+    /// <item><description>5 – the line about a gift to an unknown name does not repeat the name
+    /// where it was left at the default.</description></item>
     /// </list>
     /// </summary>
-    public const int CurrentVersion = 4;
+    public const int CurrentVersion = 5;
 
     public static SettingsMigrationResult Apply(AppSettings settings)
     {
@@ -79,6 +81,10 @@ public static class SettingsMigrations
             case 3:
                 Reword(settings.Bot, BotFlow.SpinDuplicate,
                     "@{viewer} du vann {prize} ({rarity}) – men den har du redan! Skriv \"{command} namn\" inom {minutes} min för att skänka den till någon, annars är chansen borta.");
+                break;
+
+            case 4:
+                Reword(settings.Bot, BotFlow.SpinGiftUnknown, "@{viewer} hittade ingen som heter \"{target}\" – testa igen.");
                 break;
         }
     }

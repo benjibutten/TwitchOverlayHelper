@@ -181,8 +181,7 @@ public sealed class SpinService(
             SpinOwedFulfilment? debt = Debt(
                 refundable, redemption.Id, redemption.RewardId, name, redemption.RewardCost ?? 0, "dubbletten är bokförd");
             SpinPendingGift? displaced = store.AddPending(
-                new SpinPendingGift(redemption.Id, id, name, prize.Id,
-                    DateTimeOffset.UtcNow + TimeSpan.FromMinutes(spin.GiftTimeoutMinutes)),
+                new SpinPendingGift(redemption.Id, id, name, prize.Id, GiftDeadline(ReelsOutBy()), hub.BroadcasterId),
                 debt);
             Raise(debt);
             // The winner spun again while their last duplicate was still open. Nothing is owed on the
@@ -377,13 +376,13 @@ public sealed class SpinService(
     }
 
     /// <summary>
-    /// The app has left the channel: drops the staged reels and the open gifts, which belong to the
-    /// channel they were won in. The wins stay.
+    /// The app has entered a channel, also for the first time since it started: drops the staged
+    /// reels, and the open gifts won in any other channel. The wins stay.
     /// </summary>
-    public void LeaveChannel()
+    public void EnterChannel(string broadcasterId)
     {
         Reset();
-        store.ClearPending();
+        store.EnterChannel(broadcasterId);
     }
 
     /// <summary>
@@ -394,6 +393,9 @@ public sealed class SpinService(
         try
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
+
+            // The fulfilments held back while the file was blocked can go out: the prizes are on disk.
+            if (store.SaveUnsaved()) ResumeOwed();
 
             QueuedSpin? overdue = null;
             lock (_gate)
@@ -452,10 +454,14 @@ public sealed class SpinService(
             ? new SpinOwedFulfilment(redemptionId, rewardId, hub.BroadcasterId, viewerName, cost, reason)
             : null;
 
-    /// <summary>Raises the verdict for a debt already on disk; does nothing for null.</summary>
+    /// <summary>
+    /// Raises the verdict for a debt already on disk. Does nothing for null, nor while the debt is
+    /// still waiting to be written: told now, Twitch would keep the points for a prize a crash could
+    /// lose, and left open the redemption is paid back instead. <see cref="Tick"/> raises it later.
+    /// </summary>
     private void Raise(SpinOwedFulfilment? debt)
     {
-        if (debt is null) return;
+        if (debt is null || store.HasUnsavedChanges) return;
         Verdict?.Invoke(new SpinVerdict(debt.RedemptionId, debt.RewardId, debt.ViewerName, debt.Cost, Refund: false, debt.Reason));
     }
 
@@ -484,7 +490,7 @@ public sealed class SpinService(
             TwitchUser? target = resolveUser is null ? null : await resolveUser(targetName).ConfigureAwait(false);
             if (target is null)
             {
-                Announced?.Invoke(BotFlow.SpinGiftUnknown, Values(("viewer", giverName), ("target", targetName)), true);
+                Announced?.Invoke(BotFlow.SpinGiftUnknown, UnknownValues(giverName), true);
                 return;
             }
 
@@ -517,7 +523,7 @@ public sealed class SpinService(
             // Twitch could not be asked. The gift stays pending, and the unknown-name line tells the
             // winner to try again.
             AppLog.Warn($"Lyckosnurren: kunde inte slå upp mottagaren \"{targetName}\": {ex.Message}");
-            Announced?.Invoke(BotFlow.SpinGiftUnknown, Values(("viewer", giverName), ("target", targetName)), true);
+            Announced?.Invoke(BotFlow.SpinGiftUnknown, UnknownValues(giverName), true);
         }
     }
 
@@ -563,10 +569,21 @@ public sealed class SpinService(
         // The tier the prize was drawn at, which may differ from the pet's current one.
         string rarity = spin.Rarity;
         if (spin.Duplicate)
-            Announced?.Invoke(BotFlow.SpinDuplicate, DuplicateValues(spin.DisplayName, prize, rarity, settings.Spin), true);
+        {
+            // The winner's time to choose starts when they are told there is a choice. A gift that is
+            // gone, pushed out by a newer duplicate, gets no prompt: "!ge" would give the newer one.
+            if (store.ExtendPending(spin.RedemptionId, GiftDeadline(DateTimeOffset.UtcNow)))
+                Announced?.Invoke(BotFlow.SpinDuplicate, DuplicateValues(spin.DisplayName, prize, rarity, settings.Spin), true);
+        }
         else
             Announced?.Invoke(BotFlow.SpinWin, Values(("viewer", spin.DisplayName), ("prize", prize), ("rarity", rarity)), true);
     }
+
+    private DateTimeOffset GiftDeadline(DateTimeOffset from) => from + TimeSpan.FromMinutes(settings.Spin.GiftTimeoutMinutes);
+
+    /// <summary>The latest a spin queued now can have left the stage, every reel ahead of it included.</summary>
+    private DateTimeOffset ReelsOutBy() =>
+        DateTimeOffset.UtcNow + (QueueLength + 1) * (TimeSpan.FromSeconds(settings.Spin.SpinSeconds) + AckMargin);
 
     private string PrizeName(string petId) => catalog.Find(petId)?.Name ?? petId;
 
@@ -626,6 +643,13 @@ public sealed class SpinService(
         ("command", spin.GiveCommand),
         ("release", spin.ReleaseCommand),
         ("minutes", spin.GiftTimeoutMinutes.ToString()));
+
+    /// <summary>
+    /// What was typed after the give command is a viewer's free text and is never repeated by the
+    /// bot. The stand-in is for templates that still ask for the name. With nothing in it that
+    /// varies, the line is also one the sender drops as a repeat, however fast somebody types.
+    /// </summary>
+    private static Dictionary<string, string> UnknownValues(string viewer) => Values(("viewer", viewer), ("target", "det namnet"));
 
     private static Dictionary<string, string> Values(params (string Key, string Value)[] pairs)
     {

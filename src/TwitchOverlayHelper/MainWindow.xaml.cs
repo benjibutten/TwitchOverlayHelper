@@ -1493,9 +1493,9 @@ public partial class MainWindow : Window
             // A reading bought in the channel we have left has no business being read out over the
             // one we have joined – and the viewer who paid for it is not in this room.
             _tts.Reset();
-            // The staged reels and the gifts still waiting for a recipient go the same way. The
-            // wins themselves stay: they are the viewers' property, not the connection's.
-            _spins.LeaveChannel();
+            // The staged reels go the same way, and so do the gifts won in any other channel. This is
+            // also the first connection of the run, so gifts won here before a restart are kept.
+            _spins.EnterChannel(broadcasterId);
             _ledgerChannel = broadcasterId;
             // Another channel's pets do not belong on this lawn. They are let go, not settled: they
             // stay unfulfilled in their own channel, where the sweep pays them back on return.

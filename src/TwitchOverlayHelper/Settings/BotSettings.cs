@@ -418,7 +418,7 @@ public sealed class BotSettings
         Rule(BotFlow.SpinWin, true, "🎉 @{viewer} vann {prize} ({rarity}) i lyckosnurren!"),
         Rule(BotFlow.SpinDuplicate, true, "@{viewer} du vann {prize} ({rarity}) – men den har du redan! Skriv \"{command} namn\" inom {minutes} min för att skänka den till någon, eller \"{release}\" för att släppa ut den på skärmen."),
         Rule(BotFlow.SpinGifted, true, "🎁 @{viewer} skänkte {prize} till @{target}!"),
-        Rule(BotFlow.SpinGiftUnknown, true, "@{viewer} hittade ingen som heter \"{target}\" – testa igen."),
+        Rule(BotFlow.SpinGiftUnknown, true, "@{viewer} det finns ingen med det namnet på Twitch – testa igen."),
         Rule(BotFlow.SpinGiftOwned, true, "@{viewer} @{target} hade redan {prize} – chansen är borta."),
         Rule(BotFlow.SpinGiftExpired, true, "@{viewer} hann inte skänka {prize} – den är borta nu."),
         Rule(BotFlow.SpinReleased, true, "🐾 @{viewer} släppte ut sin {prize} på skärmen!"),

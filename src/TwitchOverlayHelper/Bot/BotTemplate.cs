@@ -56,7 +56,7 @@ public static class BotTemplate
         BotFlow.SpinWin => ["viewer", "prize", "rarity"],
         BotFlow.SpinDuplicate => ["viewer", "prize", "rarity", "command", "release", "minutes"],
         BotFlow.SpinGifted => ["viewer", "prize", "target"],
-        BotFlow.SpinGiftUnknown => ["viewer", "target"],
+        BotFlow.SpinGiftUnknown => ["viewer"],
         BotFlow.SpinGiftOwned => ["viewer", "prize", "target"],
         BotFlow.SpinGiftExpired => ["viewer", "prize"],
         BotFlow.SpinReleased => ["viewer", "prize"],

@@ -1,3 +1,4 @@
+using AwesomeAssertions;
 using TwitchOverlayHelper.Settings;
 
 namespace TwitchOverlayHelper.Tests;
@@ -187,6 +188,24 @@ public sealed class SettingsDurabilityTests
 
         Assert.Contains("{release}", new SettingsStore(untouched).Load().Bot.Rule(BotFlow.SpinDuplicate).Template);
         Assert.Equal("@{viewer} dubblett! {prize} igen.", new SettingsStore(written).Load().Bot.Rule(BotFlow.SpinDuplicate).Template);
+    }
+
+    [Fact]
+    public void Load_ShouldStopTheUnknownNameLineRepeatingTheName_WhenItWasLeftAtTheDefault()
+    {
+        using var folder = new TempFolder();
+        string path = Path.Combine(folder.Path, "settings.json");
+        File.WriteAllText(path, """
+            {
+              "SchemaVersion": 4,
+              "Bot": { "Messages": [ { "Flow": "SpinGiftUnknown", "Enabled": true,
+                "Template": "@{viewer} hittade ingen som heter \"{target}\" – testa igen." } ] }
+            }
+            """);
+
+        AppSettings loaded = new SettingsStore(path).Load();
+
+        loaded.Bot.Rule(BotFlow.SpinGiftUnknown).Template.Should().NotContain("{target}");
     }
 
     // A flow an old file never held at all: the migration has nothing to reword, and normalisation

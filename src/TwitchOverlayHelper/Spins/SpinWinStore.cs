@@ -1,5 +1,7 @@
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using TwitchOverlayHelper.Diagnostics;
 using TwitchOverlayHelper.Storage;
 
 namespace TwitchOverlayHelper.Spins;
@@ -43,12 +45,17 @@ public enum SpinGiftResult
 /// The redemption that bought the spin, and the gift's identity. The redemption itself is already
 /// answered as delivered.
 /// </param>
+/// <param name="Channel">
+/// The broadcaster the duplicate was won under. The gift is only open there. Empty until the app
+/// next enters a channel, which it is then taken to belong to.
+/// </param>
 public sealed record SpinPendingGift(
     string RedemptionId,
     string WinnerUserId,
     string WinnerName,
     string PetId,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    string Channel = "");
 
 /// <summary>
 /// A fulfilment this app owes Twitch for a prize it has already handed out. Persisted because the
@@ -78,6 +85,9 @@ public sealed record SpinOwedFulfilment(
 /// Every spin win on disk. Twitch has no record of who won what, so the file cannot be
 /// reconstructed: it is written atomically on every change, with a dated copy kept beside each save
 /// and recovery from the newest copy that parses.
+///
+/// <para>A save that is blocked, by a virus scanner or a backup holding the file, never throws. The
+/// change stands in memory and <see cref="SaveUnsaved"/> writes it down later.</para>
 /// </summary>
 public sealed class SpinWinStore
 {
@@ -88,6 +98,7 @@ public sealed class SpinWinStore
     private List<SpinWin> _wins = [];
     private List<SpinPendingGift> _pending = [];
     private List<SpinOwedFulfilment> _owed = [];
+    private bool _unsaved;
 
     public SpinWinStore(string? path = null, int keepBackups = BackedUpJsonFile.DefaultKeep)
     {
@@ -120,6 +131,23 @@ public sealed class SpinWinStore
     }
 
     public string FilePath => _file.FilePath;
+
+    /// <summary>True while the last change exists in memory only, because the file could not be written.</summary>
+    public bool HasUnsavedChanges { get { lock (_lock) return _unsaved; } }
+
+    /// <summary>
+    /// Writes down what an earlier save could not. Returns true when there was something to write
+    /// and it is on disk.
+    /// </summary>
+    public bool SaveUnsaved()
+    {
+        lock (_lock)
+        {
+            if (!_unsaved) return false;
+            Save();
+            return !_unsaved;
+        }
+    }
 
     /// <summary>True when the file was unreadable and a backup copy was loaded instead.</summary>
     public bool RecoveredFromBackup { get; }
@@ -299,16 +327,34 @@ public sealed class SpinWinStore
     }
 
     /// <summary>
-    /// Drops every open gift, for when the app leaves the channel they were won in. The wins are
-    /// untouched.
+    /// Drops the open gifts won in any other channel than this one. A gift with no channel written
+    /// down is taken to belong here. The wins are untouched.
     /// </summary>
-    public void ClearPending()
+    public void EnterChannel(string channel)
     {
         lock (_lock)
         {
-            if (_pending.Count == 0) return;
-            _pending.Clear();
+            bool changed = _pending.RemoveAll(gift => gift.Channel.Length > 0 && !Same(gift.Channel, channel)) > 0;
+            for (int i = 0; i < _pending.Count; i++)
+            {
+                if (_pending[i].Channel == channel) continue;
+                _pending[i] = _pending[i] with { Channel = channel };
+                changed = true;
+            }
+            if (changed) Save();
+        }
+    }
+
+    /// <summary>Gives an open gift a new deadline. Returns false when it is not open.</summary>
+    public bool ExtendPending(string redemptionId, DateTimeOffset expiresAt)
+    {
+        lock (_lock)
+        {
+            int at = _pending.FindIndex(gift => Same(gift.RedemptionId, redemptionId));
+            if (at < 0) return false;
+            _pending[at] = _pending[at] with { ExpiresAt = expiresAt };
             Save();
+            return true;
         }
     }
 
@@ -435,7 +481,7 @@ public sealed class SpinWinStore
             if (row.Refundable != true || row.RewardId is not { Length: > 0 } reward) continue;
             if (_owed.Any(debt => Same(debt.RedemptionId, row.RedemptionId))) continue;
             // A legacy row records no channel, so the debt is replayed in whichever channel the app
-            // comes back to. Leaving a channel clears its gifts, so that is the channel it was won in.
+            // comes back to, the same one its gift is taken to belong to.
             _owed.Add(new SpinOwedFulfilment(
                 row.RedemptionId, reward, string.Empty, row.WinnerName, row.Cost ?? 0, "dubbletten är bokförd"));
         }
@@ -468,8 +514,20 @@ public sealed class SpinWinStore
         return changed;
     }
 
-    private void Save() => _file.Write(
-        new SpinWinFile(_wins, _pending.Select(PendingRow.Of).ToList(), _owed), JsonOptions);
+    private void Save()
+    {
+        try
+        {
+            _file.Write(new SpinWinFile(_wins, _pending.Select(PendingRow.Of).ToList(), _owed), JsonOptions);
+            _unsaved = false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Logged once per blockage: the retry comes round every second.
+            if (!_unsaved) AppLog.Warn($"Lyckosnurren: kunde inte skriva {FilePath}, försöker igen: {ex.Message}");
+            _unsaved = true;
+        }
+    }
 
     private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
@@ -477,8 +535,9 @@ public sealed class SpinWinStore
     private sealed record SpinWinFile(List<SpinWin>? Wins, List<PendingRow>? Pending, List<SpinOwedFulfilment>? Owed);
 
     /// <summary>
-    /// A gift the way it sits in the file. The last three fields exist only in legacy rows and are
-    /// read so <see cref="Migrate"/> can convert them; they are never written.
+    /// A gift the way it sits in the file. <see cref="Channel"/> is missing from older files. The
+    /// last three fields exist only in legacy rows and are read so <see cref="Migrate"/> can convert
+    /// them; they are never written.
     /// </summary>
     private sealed record PendingRow(
         string RedemptionId,
@@ -486,6 +545,7 @@ public sealed class SpinWinStore
         string WinnerName,
         string PetId,
         DateTimeOffset ExpiresAt,
+        string? Channel = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RewardId = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Cost = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Refundable = null)
@@ -493,9 +553,9 @@ public sealed class SpinWinStore
         /// <summary>True when the row carries any of the legacy fields.</summary>
         internal bool Legacy => RewardId is not null || Cost is not null || Refundable is not null;
 
-        internal SpinPendingGift Gift => new(RedemptionId, WinnerUserId, WinnerName, PetId, ExpiresAt);
+        internal SpinPendingGift Gift => new(RedemptionId, WinnerUserId, WinnerName, PetId, ExpiresAt, Channel ?? string.Empty);
 
         internal static PendingRow Of(SpinPendingGift gift) =>
-            new(gift.RedemptionId, gift.WinnerUserId, gift.WinnerName, gift.PetId, gift.ExpiresAt);
+            new(gift.RedemptionId, gift.WinnerUserId, gift.WinnerName, gift.PetId, gift.ExpiresAt, gift.Channel);
     }
 }

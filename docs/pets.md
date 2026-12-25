@@ -61,7 +61,8 @@ Vanliga pets har ingen effekt. Samma färger lyser upp snurrens fönster när de
 Landar snurren på något vinnaren redan äger får de skänka bort den. Boten ber om ett namn, och `!ge kajsa` knyter vinsten till det kontot.
 
 - Poängen kommer inte tillbaka för en dubblett. Inlösen bokförs som levererad när den dras.
-- Chansen att ge bort tar slut när tiden du satt går ut, eller när mottagaren visar sig äga peten redan.
+- Chansen att ge bort tar slut när tiden du satt går ut, eller när mottagaren visar sig äga peten redan. Tiden börjar när boten ber om ett namn.
+- Chansen finns kvar om appen startas om. Byter du kanal försvinner den.
 - Ett namn som inte finns på Twitch räknas inte som ett försök.
 - Snurrar någon igen medan deras förra gåva väntar på mottagare ersätts den av den nya.
 
@@ -73,7 +74,7 @@ Vinnaren dras och sparas innan animationen börjar. Går overlayen ner mitt i sn
 
 Inlösen betalas tillbaka när snurren aldrig blev av: lyckosnurren avstängd, pets avstängda, ingen pet-overlay igång, ingenting markerat som vinstbart, eller hela samlingen redan vunnen.
 
-En vinst som bokfördes men inte hann kvitteras hos Twitch innan appen stängdes sparas på disk och kvitteras vid nästa anslutning.
+En vinst som bokfördes men inte hann kvitteras hos Twitch innan appen stängdes sparas på disk och kvitteras vid nästa anslutning. Är `spinwins.json` låst av ett annat program snurrar snurren ändå, och vinsten skrivs ner så fort det går.
 
 ### Kommandon
 

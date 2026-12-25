@@ -1,4 +1,6 @@
 using System.IO;
+using AwesomeAssertions;
+using TwitchOverlayHelper.Bot;
 using TwitchOverlayHelper.Models;
 using TwitchOverlayHelper.Nicknames;
 using TwitchOverlayHelper.Pets;
@@ -315,9 +317,9 @@ public sealed class SpinWinStoreTests : IDisposable
     {
         var store = new SpinWinStore(StorePath);
         store.Add(Win("7", "drake"));
-        store.AddPending(new SpinPendingGift("r1", "7", "Kajsa", "katt", DateTimeOffset.UtcNow.AddMinutes(10)));
+        store.AddPending(new SpinPendingGift("r1", "7", "Kajsa", "katt", DateTimeOffset.UtcNow.AddMinutes(10), "kanal"));
 
-        store.ClearPending();
+        store.EnterChannel("annan-kanal");
 
         Assert.Null(store.PendingFor("7"));
         Assert.False(store.HoldsPending("r1"));
@@ -411,6 +413,73 @@ public sealed class SpinWinStoreTests : IDisposable
         Assert.False(store.Settled("r1"));
         Assert.False(new SpinWinStore(StorePath).Owes("r1"));
     }
+
+    [Fact]
+    public void EnterChannel_ShouldKeepTheGiftsWonThere_WhenTheAppWasRestarted()
+    {
+        new SpinWinStore(StorePath).AddPending(Gift("r1", "kanal"));
+
+        var restarted = new SpinWinStore(StorePath);
+        restarted.EnterChannel("kanal");
+
+        restarted.PendingFor("7")!.RedemptionId.Should().Be("r1");
+    }
+
+    [Fact]
+    public void EnterChannel_ShouldDropAGiftFromAnotherChannel_WhenTheAppWasRestartedInBetween()
+    {
+        new SpinWinStore(StorePath).AddPending(Gift("r1", "kanal"));
+
+        var restarted = new SpinWinStore(StorePath);
+        restarted.EnterChannel("annan-kanal");
+
+        restarted.PendingFor("7").Should().BeNull();
+    }
+
+    [Fact]
+    public void EnterChannel_ShouldTakeAGiftAsWonThere_WhenTheFileNamesNoChannel()
+    {
+        Directory.CreateDirectory(_folder);
+        File.WriteAllText(StorePath, """
+            {
+              "Wins": [],
+              "Pending": [
+                { "RedemptionId": "r1", "WinnerUserId": "7", "WinnerName": "Kajsa", "PetId": "drake",
+                  "ExpiresAt": "2999-01-01T00:00:00+00:00" }
+              ],
+              "Owed": []
+            }
+            """);
+        var store = new SpinWinStore(StorePath);
+
+        store.EnterChannel("kanal");
+        store.PendingFor("7").Should().NotBeNull();
+
+        store.EnterChannel("annan-kanal");
+        store.PendingFor("7").Should().BeNull();
+    }
+
+    [Fact]
+    public void Add_ShouldKeepTheWinAndWriteItLater_WhenTheFileIsLocked()
+    {
+        var store = new SpinWinStore(StorePath);
+        store.Add(Win("7", "drake"));
+
+        using (new FileStream(StorePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            store.Add(Win("8", "katt"));
+
+            store.Owns("8", "katt").Should().BeTrue();
+            store.SaveUnsaved().Should().BeFalse("the file is still locked");
+        }
+
+        store.SaveUnsaved().Should().BeTrue();
+        new SpinWinStore(StorePath).Owns("8", "katt").Should().BeTrue();
+        store.SaveUnsaved().Should().BeFalse("nothing is waiting");
+    }
+
+    private static SpinPendingGift Gift(string redemptionId, string channel) =>
+        new(redemptionId, "7", "Kajsa", "drake", DateTimeOffset.UtcNow.AddMinutes(10), channel);
 }
 
 public sealed class WinnablePetCatalogTests : IDisposable
@@ -661,7 +730,10 @@ public sealed class SpinServiceTests : IDisposable
 
         var registry = new PetRegistry();
         var catalog = new PetCatalog(Path.Combine(_folder, "pets"));
-        var hub = new ChatHub(settings, new TwitchBadgeCatalog(), new TwitchSession(new System.Net.Http.HttpClient()), registry, catalog, new NicknameBook());
+        var hub = new ChatHub(settings, new TwitchBadgeCatalog(), new TwitchSession(new System.Net.Http.HttpClient()), registry, catalog, new NicknameBook())
+        {
+            BroadcasterId = "100"
+        };
         var store = new SpinWinStore(StorePath);
         var pets = new PetService(settings, catalog, registry, hub) { OwnsWonPet = store.Owns };
         var spins = new SpinService(settings, catalog, store, pets, hub, resolve, () => overlays, canGift);
@@ -876,7 +948,7 @@ public sealed class SpinServiceTests : IDisposable
         harness.Spins.HandleChatMessage(Message("!ge ingenalls"));
 
         Assert.True(harness.Store.HoldsPending("r1"));
-        Assert.Contains(harness.Announced, entry => entry.Flow == BotFlow.SpinGiftUnknown && entry.Values["target"] == "ingenalls");
+        Assert.Contains(harness.Announced, entry => entry.Flow == BotFlow.SpinGiftUnknown && entry.Values["viewer"] == "Kajsa");
     }
 
     [Fact]
@@ -1146,7 +1218,7 @@ public sealed class SpinServiceTests : IDisposable
         // The duplicate answered its own redemption as it was drawn; what is left is the chance.
         harness.Verdicts.Clear();
 
-        harness.Spins.LeaveChannel();
+        harness.Spins.EnterChannel("200");
 
         // Unanswered on purpose: the redemption belongs to the channel we have left.
         Assert.Empty(harness.Verdicts);
@@ -1274,5 +1346,98 @@ public sealed class SpinServiceTests : IDisposable
         Assert.Empty(harness.Store.All());
         // The rehearsal still walks onto the lawn, so the streamer sees the whole act.
         Assert.Single(harness.Registry.Snapshot());
+    }
+
+    [Fact]
+    public void EnterChannel_ShouldLeaveTheGiftClaimable_WhenTheAppComesBackAfterARestart()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build();
+        harness.Store.Add(new SpinWin("7", "kajsa", "Kajsa", "drake", DateTimeOffset.UtcNow));
+        harness.Spins.HandleRedemption(Redemption());
+
+        Harness restarted = Build(resolve: _ => Task.FromResult<TwitchUser?>(new TwitchUser("99", "pelle", "Pelle")));
+        restarted.Spins.EnterChannel("100");
+        restarted.Spins.HandleChatMessage(Message("!ge pelle"));
+
+        restarted.Store.Owns("99", "drake").Should().BeTrue();
+    }
+
+    [Fact]
+    public void HandleRedemption_ShouldStageTheReelButHoldTheAnswer_WhenTheFileIsLocked()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build();
+        harness.Store.Add(new SpinWin("8", "pelle", "Pelle", "drake", DateTimeOffset.UtcNow));
+
+        using (new FileStream(StorePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            harness.Spins.HandleRedemption(Redemption()).Outcome.Should().Be(SpinOutcome.Spinning);
+            harness.Spins.Tick();
+
+            harness.Spins.QueueLength.Should().Be(1);
+            harness.Spins.Holds("r1").Should().BeTrue("the sweep must not refund a prize the viewer has");
+            harness.Verdicts.Should().BeEmpty("a crash now would lose the prize, so the points must not be spent yet");
+        }
+
+        harness.Spins.Tick();
+        harness.Spins.Tick();
+
+        harness.Verdicts.Should().ContainSingle().Which.Refund.Should().BeFalse();
+        new SpinWinStore(StorePath).Owns("7", "drake").Should().BeTrue();
+    }
+
+    [Fact]
+    public void OnSpinShown_ShouldNotPromptForAGift_WhenANewerDuplicateHasPushedItOut()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build();
+        harness.Store.Add(new SpinWin("7", "kajsa", "Kajsa", "drake", DateTimeOffset.UtcNow));
+        harness.Spins.HandleRedemption(Redemption(id: "r1"));
+        harness.Spins.HandleRedemption(Redemption(id: "r2"));
+
+        harness.Spins.OnSpinShown(harness.Spins.CurrentSpinId!);
+        harness.Announced.Should().NotContain(entry => entry.Flow == BotFlow.SpinDuplicate);
+
+        harness.Spins.OnSpinShown(harness.Spins.CurrentSpinId!);
+        harness.Announced.Should().ContainSingle(entry => entry.Flow == BotFlow.SpinDuplicate);
+    }
+
+    [Fact]
+    public void HandleRedemption_ShouldNotCountTheWaitForTheReel_WhenAGiftIsGivenItsDeadline()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build();
+        harness.Settings.Spin.GiftTimeoutMinutes = 1;
+        harness.Settings.Spin.SpinSeconds = 20;
+        for (int i = 0; i < 5; i++) harness.Spins.SpinTest();
+        harness.Store.Add(new SpinWin("7", "kajsa", "Kajsa", "drake", DateTimeOffset.UtcNow));
+
+        harness.Spins.HandleRedemption(Redemption());
+        harness.Store.PendingFor("7")!.ExpiresAt.Should().BeAfter(DateTimeOffset.UtcNow.AddSeconds(6 * 20 + 60));
+
+        while (harness.Spins.CurrentSpinId is { } spin) harness.Spins.OnSpinShown(spin);
+        harness.Store.PendingFor("7")!.ExpiresAt.Should().BeCloseTo(DateTimeOffset.UtcNow.AddMinutes(1), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task HandleChatMessage_ShouldNeitherRepeatAViewersTextNorDrainTheBot_WhenNamesAreMadeUp()
+    {
+        WriteWinnablePet("drake", "Gyllene Draken");
+        Harness harness = Build(resolve: _ => Task.FromResult<TwitchUser?>(null));
+        harness.Store.Add(new SpinWin("7", "kajsa", "Kajsa", "drake", DateTimeOffset.UtcNow));
+        harness.Spins.HandleRedemption(Redemption());
+        // A template that still asks for the name must not bring the text back either.
+        harness.Settings.Bot.Rule(BotFlow.SpinGiftUnknown).Template = "@{viewer} hittade inte {target}.";
+        var chat = new ChatSpy();
+        await using var sender = new BotSender(chat.Send, () => 5);
+        using var bot = new BotService(harness.Settings, sender, new BotContext(() => [], () => "streamern"));
+        harness.Spins.Announced += bot.Announce;
+
+        for (int i = 0; i < 20; i++) harness.Spins.HandleChatMessage(Message($"!ge köp-följare-{i}.example.com"));
+        sender.Enqueue("@Pelle fick tillbaka 500 poäng.");
+
+        await chat.WaitFor(2);
+        (await chat.Settle()).Should().Equal("@Kajsa hittade inte det namnet.", "@Pelle fick tillbaka 500 poäng.");
     }
 }
